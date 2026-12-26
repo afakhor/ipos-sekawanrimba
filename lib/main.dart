@@ -90,15 +90,15 @@ class Store extends ChangeNotifier {
     notifyListeners();
   }
   String backupJson() => jsonEncode({'products': products.map((e) => e.toJson()).toList(), 'logs': logs.map((e) => e.toJson()).toList(), 'wos': wos.map((e) => e.toJson()).toList(), 'outputs': outputs.map((e) => e.toJson()).toList(), 'trx': trx.map((e) => e.toJson()).toList()});
-  double sumTipe(String t, [double Function(Transaksi)? f]) => trx.where((e) => e.tipe == t).fold(0, (a, e) => a + (f?.call(e) ?? e.nilai));
+  double sumTipe(String t, [double Function(Transaksi)? f]) => trx.where((e) => e.tipe == t).fold<double>(0, (a, e) => a + (f?.call(e) ?? e.nilai));
   double get omsetToko => sumTipe('JUAL_TOKO');
-  double get labaToko => trx.where((e) => e.tipe == 'JUAL_TOKO').fold(0, (a, e) => a + e.laba);
+  double get labaToko => trx.where((e) => e.tipe == 'JUAL_TOKO').fold<double>(0, (a, e) => a + e.laba);
   double get omsetKayu => sumTipe('JUAL_KAYU');
-  double get labaKayu => trx.where((e) => e.tipe == 'JUAL_KAYU').fold(0, (a, e) => a + e.laba);
-  double get piutang => trx.where((e) => e.tipe.startsWith('JUAL')).fold(0, (a, e) => a + e.sisa);
-  double get hutang => trx.where((e) => e.tipe == 'BELI_TOKO').fold(0, (a, e) => a + e.sisa);
-  double get nilaiStokToko => products.fold(0, (a, e) => a + e.stok * e.hpp);
-  double get nilaiStokKayu => outputs.fold(0, (a, e) => a + e.sisaQty * e.costSatuan) + logs.fold(0, (a, e) => a + e.sisaVol * e.costPerM3);
+  double get labaKayu => trx.where((e) => e.tipe == 'JUAL_KAYU').fold<double>(0, (a, e) => a + e.laba);
+  double get piutang => trx.where((e) => e.tipe.startsWith('JUAL')).fold<double>(0, (a, e) => a + e.sisa);
+  double get hutang => trx.where((e) => e.tipe == 'BELI_TOKO').fold<double>(0, (a, e) => a + e.sisa);
+  double get nilaiStokToko => products.fold<double>(0, (a, e) => a + e.stok * e.hpp);
+  double get nilaiStokKayu => outputs.fold<double>(0, (a, e) => a + e.sisaQty * e.costSatuan) + logs.fold<double>(0, (a, e) => a + e.sisaVol * e.costPerM3);
 
   String? beliToko(Product p, String supplier, double qty, double harga, double diskon, double angkut, bool kredit) {
     if (qty <= 0 || harga < 0) return 'Qty/harga tidak valid';
