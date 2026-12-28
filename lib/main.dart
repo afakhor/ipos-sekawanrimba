@@ -259,18 +259,32 @@ class Store extends ChangeNotifier {
         'audit': audit, 'counters': counters, 'margin': marginTransfer,
       };
   void muatJson(Map j) {
-    products =
+    // Urai semua ke daftar sementara dulu; data asli hanya diganti
+    // sesudah seluruh file terbukti terbaca.
+    final productsBaru =
         ((j['products'] ?? []) as List).map((e) => Product.fromJson(e)).toList();
-    logs = ((j['logs'] ?? []) as List).map((e) => LogKayu.fromJson(e)).toList();
-    wos = ((j['wos'] ?? []) as List).map((e) => WorkOrder.fromJson(e)).toList();
-    outputs = ((j['outputs'] ?? []) as List)
+    final logsBaru =
+        ((j['logs'] ?? []) as List).map((e) => LogKayu.fromJson(e)).toList();
+    final wosBaru =
+        ((j['wos'] ?? []) as List).map((e) => WorkOrder.fromJson(e)).toList();
+    final outputsBaru = ((j['outputs'] ?? []) as List)
         .map((e) => OutputKayu.fromJson(e))
         .toList();
-    trx = ((j['trx'] ?? []) as List).map((e) => Transaksi.fromJson(e)).toList();
-    audit = ((j['audit'] ?? []) as List).cast<Map<String, dynamic>>();
-    counters = ((j['counters'] ?? {}) as Map)
+    final trxBaru =
+        ((j['trx'] ?? []) as List).map((e) => Transaksi.fromJson(e)).toList();
+    final auditBaru =
+        ((j['audit'] ?? []) as List).cast<Map<String, dynamic>>();
+    final countersBaru = ((j['counters'] ?? {}) as Map)
         .map((k, v) => MapEntry(k.toString(), (v as num).toInt()));
-    marginTransfer = _d(j['margin'], 10);
+    final marginBaru = _d(j['margin'], 10);
+    products = productsBaru;
+    logs = logsBaru;
+    wos = wosBaru;
+    outputs = outputsBaru;
+    trx = trxBaru;
+    audit = auditBaru;
+    counters = countersBaru;
+    marginTransfer = marginBaru;
   }
 
   Future<void> load() async {
@@ -287,12 +301,43 @@ class Store extends ChangeNotifier {
   }
 
   String backupJson() => jsonEncode(dataJson());
-  String? restoreJson(String s) {
+
+  // Periksa penanda + urai penuh tanpa mengubah data. Mengembalikan
+  // (pesanError, dataSiap, ringkasan). Backup lama sebelum penanda ada
+  // tetap diterima asal kelima daftar intinya lengkap.
+  (String?, Map?, String) siapkanRestore(String s) {
     try {
       final j = jsonDecode(s);
-      if (j is! Map || j['products'] == null || j['trx'] == null) {
-        return 'File backup tidak dikenal, data tidak diubah';
+      if (j is! Map) {
+        return ('File backup tidak dikenal, data tidak diubah', null, '');
       }
+      if (j['app'] != null && j['app'] != 'MiniErpSekawanRimba') {
+        return ('Backup aplikasi lain (${j['app']}), data tidak diubah', null, '');
+      }
+      if (j['app'] == 'MiniErpSekawanRimba' && j['format'] != 2) {
+        return ('Format backup ${j['format']} tidak dikenal, data tidak diubah',
+            null, '');
+      }
+      for (final kunci in ['products', 'logs', 'wos', 'outputs', 'trx']) {
+        if (j[kunci] is! List) {
+          return ('Backup tidak lengkap ($kunci hilang), data tidak diubah',
+              null, '');
+        }
+      }
+      // Bukti urai ke Store sementara; gagal di sini = data asli utuh.
+      Store().muatJson(j);
+      final ringkasan =
+          '${(j['products'] as List).length} SKU, ${(j['logs'] as List).length} log, '
+          '${(j['wos'] as List).length} WO, ${(j['outputs'] as List).length} output, '
+          '${(j['trx'] as List).length} transaksi';
+      return (null, j, ringkasan);
+    } catch (_) {
+      return ('Backup rusak/tidak terbaca, data tidak diubah', null, '');
+    }
+  }
+
+  String? terapkanRestore(Map j) {
+    try {
       muatJson(j);
       catatAudit('RESTORE', 'BACKUP', 'Restore dari backup JSON');
       save();
@@ -300,6 +345,12 @@ class Store extends ChangeNotifier {
     } catch (_) {
       return 'Backup rusak/tidak terbaca, data tidak diubah';
     }
+  }
+
+  String? restoreJson(String s) {
+    final (error, data, _) = siapkanRestore(s);
+    if (error != null) return error;
+    return terapkanRestore(data!);
   }
 
   Iterable<Transaksi> get aktif => trx.where((e) => e.aktif);
@@ -839,53 +890,261 @@ class _HomeState extends State<Home> {
               prefixIcon: const Icon(Icons.search),
               border: const OutlineInputBorder())));
 
+
+  static const _panel = Color(0xFF0A2A63);
+  static const _garis = Color(0xFF16407F);
+  static const _biru = Color(0xFF35B6FF);
+  static const _oranye = Color(0xFFFF8A5C);
+  static const _hijau = Color(0xFF35E0A1);
+  static const _redup = Color(0xFF9DB9E8);
+
+  Widget panelDash(String judulPanel, Widget isi) => Container(
+        width: double.infinity,
+        padding: const EdgeInsets.all(10),
+        decoration: BoxDecoration(
+            color: _panel,
+            border: Border.all(color: _garis),
+            borderRadius: BorderRadius.circular(10)),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text(judulPanel,
+              style: const TextStyle(
+                  color: Color(0xFFCFE2FF),
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600)),
+          const SizedBox(height: 8),
+          isi,
+        ]),
+      );
+
+  Widget angkaDash(String label, String nilai, [Color warna = Colors.white]) =>
+      Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Text(nilai,
+            style: TextStyle(
+                color: warna, fontSize: 18, fontWeight: FontWeight.bold)),
+        Text(label, style: const TextStyle(color: _redup, fontSize: 11)),
+      ]);
+
+  double _skor(double v) => v.clamp(0, 100).toDouble();
+
   Widget dashboard() {
     final invToko = store.aktif.where((e) => e.tipe == 'JUAL_TOKO').length;
     final marginToko =
-        store.omsetToko == 0 ? 0 : store.labaToko / store.omsetToko * 100;
-    final marginKayu =
-        store.omsetKayu == 0 ? 0 : store.labaKayu / store.omsetKayu * 100;
-    return ListView(padding: const EdgeInsets.all(12), children: [
-      const Text('Dashboard Eksekutif',
-          style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
-      judul('Toko Bangunan'),
-      card('Omset Toko', rp(store.omsetToko), Icons.store),
-      card('Laba Kotor Toko', rp(store.labaToko), Icons.trending_up),
-      card('Margin Toko', '${marginToko.toStringAsFixed(1)}%', Icons.percent),
-      card('Transaksi Penjualan Toko', '$invToko', Icons.receipt),
-      card('Nilai Stok Gudang Toko', rp(store.nilaiStokToko), Icons.warehouse),
-      card('SKU Habis',
-          '${store.products.where((e) => e.aktif && e.stok <= 0).length}',
-          Icons.warning),
-      card('SKU Perlu Reorder',
-          '${store.products.where(store.perluReorder).length}', Icons.alarm),
-      judul('Olah Kayu'),
-      card('Omset Kayu Langsung', rp(store.omsetKayu), Icons.forest),
-      card('Laba Kotor Kayu', rp(store.labaKayu), Icons.trending_up),
-      card('Margin Kayu', '${marginKayu.toStringAsFixed(1)}%', Icons.percent),
-      card('Volume Bahan Masuk WO',
-          '${store.volInputWo.toStringAsFixed(2)} m3', Icons.input),
-      card('Yield Utama', '${store.yieldUtama.toStringAsFixed(1)}%',
-          Icons.eco),
-      card('Yield Reusable', '${store.yieldReusable.toStringAsFixed(1)}%',
-          Icons.recycling),
-      card('WO Berjalan',
-          '${store.wos.where((e) => e.status == 'BUKA').length}',
-          Icons.precision_manufacturing),
-      card('Nilai WIP', rp(store.nilaiWip), Icons.hourglass_bottom),
-      card('Nilai Sisa Reusable', rp(store.nilaiSisa), Icons.inventory_2),
-      card('Nilai Stok Gudang Kayu', rp(store.nilaiStokKayu), Icons.warehouse),
-      judul('Konsolidasi'),
-      card('Total Omset (transfer tidak dihitung)',
-          rp(store.omsetToko + store.omsetKayu), Icons.summarize),
-      card('Laba Operasi Gabungan',
-          rp(store.labaOperasiToko + store.labaOperasiKayu),
-          Icons.account_balance),
-      card('Piutang Terbuka', rp(store.piutang), Icons.request_quote),
-      card('Hutang Supplier', rp(store.hutang), Icons.payments),
-      card('Saldo Kas', rp(store.kas), Icons.wallet),
-    ]);
+        store.omsetToko == 0 ? 0.0 : store.labaToko / store.omsetToko * 100;
+    final totalOmset = store.omsetToko + store.omsetKayu;
+    final pToko = totalOmset == 0 ? 0.0 : store.omsetToko / totalOmset;
+    // Tren 12 bulan terakhir dari transaksi asli
+    final kini = DateTime.now();
+    List<double> tren(String jual, String retur) => [
+          for (var i = 11; i >= 0; i--)
+            store.aktif
+                .where((e) =>
+                    (e.tipe == jual || e.tipe == retur) &&
+                    e.tanggal.year ==
+                        DateTime(kini.year, kini.month - i).year &&
+                    e.tanggal.month ==
+                        DateTime(kini.year, kini.month - i).month)
+                .fold<double>(
+                    0, (a, e) => a + (e.tipe == jual ? e.nilai : -e.nilai))
+        ];
+    // Skor kesehatan 0-100 dari data asli
+    final skuAktif = store.products.where((e) => e.aktif).length;
+    final skuBermasalah = store.products
+        .where((e) => e.aktif && (e.stok <= 0 || store.perluReorder(e)))
+        .length;
+    final overdue = store.piutangList
+        .where((e) =>
+            e.jatuhTempo != null && e.jatuhTempo!.isBefore(kini))
+        .fold<double>(0, (a, e) => a + e.sisa);
+    final skor = [
+      _skor(skuAktif == 0 ? 0 : 100 - skuBermasalah / skuAktif * 100),
+      _skor(store.piutang == 0 ? 100 : 100 - overdue / store.piutang * 100),
+      _skor(marginToko * 3),
+      _skor(store.yieldUtama),
+      _skor(store.hutang == 0
+          ? (store.kas >= 0 ? 100 : 0)
+          : 50 + store.kas / store.hutang * 50),
+      _skor(skuAktif == 0
+          ? 0
+          : 100 -
+              store.products.where(store.perluReorder).length /
+                  skuAktif *
+                  100),
+    ];
+    // Peringkat barang toko dari omset asli per SKU
+    final perSku = <String, double>{};
+    for (final t in store.aktif.where((e) => e.tipe == 'JUAL_TOKO')) {
+      perSku[t.ref] = (perSku[t.ref] ?? 0) + t.nilai;
+    }
+    final peringkat = perSku.entries.toList()
+      ..sort((a, b) => b.value.compareTo(a.value));
+    final maksRank = peringkat.isEmpty ? 1.0 : peringkat.first.value;
+    String namaSku(String sku) =>
+        store.products.where((e) => e.sku == sku).firstOrNull?.nama ?? sku;
+
+    Widget cincin(double persen, Color warna, String label) => Column(children: [
+          SizedBox(
+              width: 86,
+              height: 86,
+              child: CustomPaint(
+                  painter: _CincinPainter(persen / 100, warna),
+                  child: Center(
+                      child: Text('${persen.toStringAsFixed(0)}%',
+                          style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 17,
+                              fontWeight: FontWeight.bold))))),
+          const SizedBox(height: 4),
+          Text(label,
+              style: const TextStyle(color: _redup, fontSize: 11)),
+        ]);
+
+    return Container(
+      color: const Color(0xFF071F4D),
+      child: ListView(padding: const EdgeInsets.all(10), children: [
+        const Text('Dashboard Eksekutif',
+            style: TextStyle(
+                color: Colors.white,
+                fontSize: 18,
+                fontWeight: FontWeight.bold)),
+        const SizedBox(height: 8),
+        Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Expanded(
+              child: panelDash(
+                  'Distribusi Omset',
+                  Column(children: [
+                    SizedBox(
+                        width: 110,
+                        height: 110,
+                        child: CustomPaint(
+                            painter: _DonutPainter(pToko),
+                            child: Center(
+                                child: Text(
+                                    '${(pToko * 100).toStringAsFixed(0)}%',
+                                    style: const TextStyle(
+                                        color: Colors.white,
+                                        fontWeight: FontWeight.bold))))),
+                    const SizedBox(height: 6),
+                    Text('Toko ${rp(store.omsetToko)}',
+                        style: const TextStyle(color: _biru, fontSize: 11)),
+                    Text('Kayu ${rp(store.omsetKayu)}',
+                        style: const TextStyle(color: _oranye, fontSize: 11)),
+                  ]))),
+          const SizedBox(width: 8),
+          Expanded(
+              child: panelDash(
+                  'Kesehatan Unit',
+                  Column(children: [
+                    SizedBox(
+                        width: 130,
+                        height: 112,
+                        child: CustomPaint(painter: _RadarPainter(skor))),
+                    Text(
+                        'Stok ${skor[0].round()} • Piutang ${skor[1].round()} • Margin ${skor[2].round()}\nYield ${skor[3].round()} • Kas ${skor[4].round()} • Reorder ${skor[5].round()}',
+                        style:
+                            const TextStyle(color: _redup, fontSize: 10)),
+                  ]))),
+        ]),
+        const SizedBox(height: 8),
+        panelDash(
+            'Tren Omset 12 Bulan',
+            Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Row(children: [
+                Expanded(child: angkaDash('Omset Toko', rp(store.omsetToko))),
+                Expanded(
+                    child: angkaDash(
+                        'Omset Kayu', rp(store.omsetKayu), _oranye)),
+              ]),
+              const SizedBox(height: 6),
+              SizedBox(
+                  width: double.infinity,
+                  height: 90,
+                  child: CustomPaint(
+                      painter: _TrenPainter(tren('JUAL_TOKO', 'RETUR_JUAL_TOKO'),
+                          tren('JUAL_KAYU', 'RETUR_JUAL_KAYU')))),
+              const Text('● Toko   ● Kayu',
+                  style: TextStyle(color: _redup, fontSize: 11)),
+            ])),
+        const SizedBox(height: 8),
+        Row(children: [
+          Expanded(
+              child: panelDash('Yield Utama',
+                  cincin(store.yieldUtama, _biru, 'output utama / bahan'))),
+          const SizedBox(width: 8),
+          Expanded(
+              child: panelDash(
+                  'Margin Toko', cincin(marginToko, _oranye, 'laba / omset'))),
+        ]),
+        const SizedBox(height: 8),
+        panelDash(
+            'Peringkat Barang — Omset',
+            peringkat.isEmpty
+                ? const Text('Belum ada penjualan toko',
+                    style: TextStyle(color: _redup, fontSize: 12))
+                : Column(children: [
+                    for (final e in peringkat.take(5)) ...[
+                      Row(children: [
+                        Expanded(
+                            child: Text(namaSku(e.key),
+                                style: const TextStyle(
+                                    color: Colors.white, fontSize: 12))),
+                        Text(rp(e.value),
+                            style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 12,
+                                fontWeight: FontWeight.bold)),
+                      ]),
+                      Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 3),
+                          child: LinearProgressIndicator(
+                              value: maksRank == 0 ? 0 : e.value / maksRank,
+                              minHeight: 10,
+                              backgroundColor: const Color(0xFF123A7D),
+                              color: _biru)),
+                    ],
+                  ])),
+        const SizedBox(height: 8),
+        panelDash(
+            'Toko Bangunan',
+            Wrap(spacing: 18, runSpacing: 10, children: [
+              angkaDash('Laba Kotor Toko', rp(store.labaToko)),
+              angkaDash('Transaksi Penjualan', '$invToko'),
+              angkaDash('Nilai Stok Toko', rp(store.nilaiStokToko)),
+              angkaDash('SKU Habis',
+                  '${store.products.where((e) => e.aktif && e.stok <= 0).length}'),
+              angkaDash('Perlu Reorder',
+                  '${store.products.where(store.perluReorder).length}'),
+            ])),
+        const SizedBox(height: 8),
+        panelDash(
+            'Olah Kayu',
+            Wrap(spacing: 18, runSpacing: 10, children: [
+              angkaDash('Laba Kotor Kayu', rp(store.labaKayu)),
+              angkaDash('Bahan Masuk WO',
+                  '${store.volInputWo.toStringAsFixed(2)} m3'),
+              angkaDash(
+                  'Yield Reusable', '${store.yieldReusable.toStringAsFixed(1)}%'),
+              angkaDash('WO Berjalan',
+                  '${store.wos.where((e) => e.status == 'BUKA').length}'),
+              angkaDash('Nilai WIP', rp(store.nilaiWip)),
+              angkaDash('Sisa Reusable', rp(store.nilaiSisa)),
+              angkaDash('Nilai Stok Kayu', rp(store.nilaiStokKayu)),
+            ])),
+        const SizedBox(height: 8),
+        panelDash(
+            'Konsolidasi',
+            Wrap(spacing: 18, runSpacing: 10, children: [
+              angkaDash('Total Omset', rp(totalOmset)),
+              angkaDash('Laba Operasi',
+                  rp(store.labaOperasiToko + store.labaOperasiKayu)),
+              angkaDash('Piutang Terbuka', rp(store.piutang)),
+              angkaDash('Hutang Supplier', rp(store.hutang)),
+              angkaDash('Saldo Kas', rp(store.kas), _hijau),
+            ])),
+      ]),
+    );
   }
+
+
 
   Future<List<String>?> form(String title, List<String> labels,
       [List<String>? awal]) async {
@@ -1337,7 +1596,26 @@ class _HomeState extends State<Home> {
             onPressed: () async {
               final v = await form('Restore Backup JSON', ['Tempel JSON backup']);
               if (v == null) return;
-              msg(store.restoreJson(v[0]) ?? 'Restore berhasil');
+              final (error, data, ringkasan) = store.siapkanRestore(v[0]);
+              if (error != null) return msg(error);
+              if (!mounted) return;
+              final yakin = await showDialog<bool>(
+                  context: context,
+                  builder: (c) => AlertDialog(
+                      title: const Text('Timpa Data dengan Backup Ini?'),
+                      content: Text(
+                          'Isi backup: $ringkasan.\n\nData sekarang akan diganti seluruhnya.'),
+                      actions: [
+                        TextButton(
+                            onPressed: () => Navigator.pop(c, false),
+                            child: const Text('Batal')),
+                        FilledButton(
+                            onPressed: () => Navigator.pop(c, true),
+                            child: const Text('Restore'))
+                      ]));
+              if (yakin == true) {
+                msg(store.terapkanRestore(data!) ?? 'Restore berhasil');
+              }
             }),
         OutlinedButton.icon(
             icon: const Icon(Icons.percent),
@@ -1447,4 +1725,134 @@ class _HomeState extends State<Home> {
         )),
     ]);
   }
+}
+
+class _DonutPainter extends CustomPainter {
+  final double pToko;
+  _DonutPainter(this.pToko);
+  @override
+  void paint(Canvas c, Size s) {
+    final rect = Offset.zero & s;
+    final dasar = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 16
+      ..color = const Color(0xFFFF8A5C);
+    c.drawArc(rect.deflate(8), -pi / 2, pi * 2, false, dasar);
+    final toko = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 16
+      ..strokeCap = StrokeCap.round
+      ..color = const Color(0xFF35B6FF);
+    c.drawArc(rect.deflate(8), -pi / 2, pi * 2 * pToko.clamp(0, 1), false, toko);
+  }
+
+  @override
+  bool shouldRepaint(_DonutPainter lama) => lama.pToko != pToko;
+}
+
+class _CincinPainter extends CustomPainter {
+  final double p;
+  final Color warna;
+  _CincinPainter(this.p, this.warna);
+  @override
+  void paint(Canvas c, Size s) {
+    final rect = Offset.zero & s;
+    c.drawArc(
+        rect.deflate(7),
+        -pi / 2,
+        pi * 2,
+        false,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 11
+          ..color = const Color(0xFF123A7D));
+    c.drawArc(
+        rect.deflate(7),
+        -pi / 2,
+        pi * 2 * p.clamp(0, 1),
+        false,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 11
+          ..strokeCap = StrokeCap.round
+          ..color = warna);
+  }
+
+  @override
+  bool shouldRepaint(_CincinPainter lama) => lama.p != p || lama.warna != warna;
+}
+
+class _RadarPainter extends CustomPainter {
+  final List<double> skor;
+  _RadarPainter(this.skor);
+  Offset _titik(Size s, int i, double r) {
+    final a = -pi / 2 + i * pi / 3;
+    return Offset(s.width / 2 + cos(a) * r, s.height / 2 + sin(a) * r);
+  }
+
+  @override
+  void paint(Canvas c, Size s) {
+    final rMaks = min(s.width, s.height) / 2 - 4;
+    for (final f in [1.0, 0.66, 0.33]) {
+      final jalur = Path();
+      for (var i = 0; i < 6; i++) {
+        final t = _titik(s, i, rMaks * f);
+        i == 0 ? jalur.moveTo(t.dx, t.dy) : jalur.lineTo(t.dx, t.dy);
+      }
+      jalur.close();
+      c.drawPath(
+          jalur,
+          Paint()
+            ..style = PaintingStyle.stroke
+            ..color = const Color(0xFF2A5AA8));
+    }
+    final isi = Path();
+    for (var i = 0; i < 6; i++) {
+      final t = _titik(s, i, rMaks * skor[i].clamp(0, 100) / 100);
+      i == 0 ? isi.moveTo(t.dx, t.dy) : isi.lineTo(t.dx, t.dy);
+    }
+    isi.close();
+    c.drawPath(isi, Paint()..color = const Color(0x7335E0A1));
+    c.drawPath(
+        isi,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 2
+          ..color = const Color(0xFF35E0A1));
+  }
+
+  @override
+  bool shouldRepaint(_RadarPainter lama) => lama.skor != skor;
+}
+
+class _TrenPainter extends CustomPainter {
+  final List<double> toko, kayu;
+  _TrenPainter(this.toko, this.kayu);
+  void _garis(Canvas c, Size s, List<double> data, double maks, Color warna) {
+    if (data.length < 2) return;
+    final jalur = Path();
+    for (var i = 0; i < data.length; i++) {
+      final x = s.width * i / (data.length - 1);
+      final y = s.height - 4 - (s.height - 10) * (data[i] / maks).clamp(0, 1);
+      i == 0 ? jalur.moveTo(x, y) : jalur.lineTo(x, y);
+      c.drawCircle(Offset(x, y), 2.5, Paint()..color = warna);
+    }
+    c.drawPath(
+        jalur,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 2.5
+          ..color = warna);
+  }
+
+  @override
+  void paint(Canvas c, Size s) {
+    final maks = [...toko, ...kayu].fold<double>(1, (a, e) => max(a, e));
+    _garis(c, s, toko, maks, const Color(0xFF35B6FF));
+    _garis(c, s, kayu, maks, const Color(0xFFFF8A5C));
+  }
+
+  @override
+  bool shouldRepaint(_TrenPainter lama) =>
+      lama.toko != toko || lama.kayu != kayu;
 }

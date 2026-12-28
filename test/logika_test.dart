@@ -71,11 +71,38 @@ void main() {
   test('Restore backup rusak ditolak, data utuh', () {
     final s = Store();
     s.products.add(Product('SKU1', 'Semen', 'sak'));
+    s.logs.add(LogKayu('LOG-1', 'Meranti', 'A', 4, 40, 30, 0, 0, 0));
     expect(s.restoreJson('bukan json'), isNotNull);
     expect(s.products.length, 1);
-    final backup = s.backupJson();
-    s.products.clear();
-    expect(s.restoreJson(backup), isNull);
+    // Backup aplikasi lain yang kebetulan punya products + trx
+    expect(
+        s.restoreJson(
+            '{"app":"AplikasiLain","format":2,"products":[],"logs":[],"wos":[],"outputs":[],"trx":[]}'),
+        isNotNull);
     expect(s.products.length, 1);
+    expect(s.logs.length, 1);
+    // Rusak di tengah: products terbaca, logs bukan data log
+    expect(
+        s.restoreJson(
+            '{"app":"MiniErpSekawanRimba","format":2,"products":[],"logs":[123],"wos":[],"outputs":[],"trx":[]}'),
+        isNotNull);
+    expect(s.products.length, 1);
+    expect(s.logs.length, 1);
+    // Tidak lengkap: logs hilang
+    expect(
+        s.restoreJson(
+            '{"app":"MiniErpSekawanRimba","format":2,"products":[],"wos":[],"outputs":[],"trx":[]}'),
+        isNotNull);
+    expect(s.products.length, 1);
+    // Backup lama tanpa penanda, kelima daftar lengkap: tetap diterima
+    expect(
+        s.restoreJson(
+            '{"products":[],"logs":[],"wos":[],"outputs":[],"trx":[]}'),
+        isNull);
+    expect(s.products.length, 0);
+    final backup = Store()
+      ..products.add(Product('SKU2', 'Pasir', 'm3'));
+    expect(s.restoreJson(backup.backupJson()), isNull);
+    expect(s.products.single.sku, 'SKU2');
   });
 }
