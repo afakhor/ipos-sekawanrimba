@@ -1183,6 +1183,334 @@ class _HomeState extends State<Home> {
 
   bool kredit(String s) => s.trim().toLowerCase() == 'y';
 
+
+  Widget kotak(IconData ikon, String label, VoidCallback aksi) => InkWell(
+        onTap: aksi,
+        borderRadius: BorderRadius.circular(12),
+        child: Container(
+          decoration: BoxDecoration(
+              color: const Color(0xFFE8F1F8),
+              border: Border.all(color: const Color(0xFFB9CFE4)),
+              borderRadius: BorderRadius.circular(12)),
+          child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
+            Icon(ikon, size: 26, color: const Color(0xFF0B5C7A)),
+            const SizedBox(height: 4),
+            Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 2),
+                child: Text(label,
+                    textAlign: TextAlign.center,
+                    maxLines: 2,
+                    style: const TextStyle(
+                        fontSize: 11, fontWeight: FontWeight.w600))),
+          ]),
+        ),
+      );
+
+  Widget gridKotak(List<Widget> isi) => GridView.count(
+        crossAxisCount: 4,
+        shrinkWrap: true,
+        physics: const NeverScrollableScrollPhysics(),
+        mainAxisSpacing: 8,
+        crossAxisSpacing: 8,
+        childAspectRatio: 0.92,
+        children: isi,
+      );
+
+  Future<T?> pilih<T>(
+      String judulPilih, List<T> daftar, String Function(T) label) async {
+    if (daftar.isEmpty) {
+      msg('Belum ada data, buat dulu');
+      return null;
+    }
+    return showDialog<T>(
+        context: context,
+        builder: (c) => AlertDialog(
+            title: Text(judulPilih),
+            content: SizedBox(
+                width: double.maxFinite,
+                child: ListView(shrinkWrap: true, children: [
+                  for (final e in daftar)
+                    ListTile(
+                        title: Text(label(e)),
+                        onTap: () => Navigator.pop(c, e))
+                ]))));
+  }
+
+  Future<void> formBeli(Product p) async {
+    final v = await form('Pembelian ${p.nama}', [
+      'Supplier', 'Qty', 'Harga Satuan', 'Diskon', 'Angkut', 'Biaya Lain',
+      'Kredit? (y/n)', 'Tempo (hari)'
+    ]);
+    if (v != null) {
+      msg(store.beliToko(p, v[0], dval(v[1]), dval(v[2]), dval(v[3]),
+          dval(v[4]), dval(v[5]), kredit(v[6]), dval(v[7])));
+    }
+  }
+
+  Future<void> formJual(Product p) async {
+    final v = await form('Penjualan ${p.nama}', [
+      'Customer', 'Qty', 'Harga Satuan', 'Diskon', 'Kredit? (y/n)',
+      'Tempo (hari)'
+    ], ['', '', '${p.hargaJual.round()}', '0', 'n', '30']);
+    if (v != null) {
+      msg(store.jualToko(p, v[0], dval(v[1]), dval(v[2]), dval(v[3]),
+          kredit(v[4]), dval(v[5])));
+    }
+  }
+
+  Future<void> pintuSku(String aksi) async {
+    final p = await pilih<Product>('Pilih Barang', store.products,
+        (e) => '${e.nama} (${e.sku}) stok ${qtyFmt(e.stok)}');
+    if (p == null) return;
+    if (aksi == 'beli') await formBeli(p);
+    if (aksi == 'jual') await formJual(p);
+    if (aksi == 'retur') {
+      final jenis = await pilih<String>(
+          'Retur ${p.nama}', ['Retur Penjualan', 'Retur Pembelian'], (e) => e);
+      if (jenis == null) return;
+      final v = await form('$jenis ${p.nama}',
+          [jenis.contains('Penjualan') ? 'Customer' : 'Supplier', 'Qty', 'Harga Satuan']);
+      if (v != null) {
+        msg(jenis.contains('Penjualan')
+            ? store.returJualToko(p, v[0], dval(v[1]), dval(v[2]))
+            : store.returBeliToko(p, v[0], dval(v[1]), dval(v[2])));
+      }
+    }
+    if (aksi == 'opname' || aksi == 'awal') {
+      final v = await form(
+          aksi == 'awal' ? 'Stok Awal ${p.nama}' : 'Opname ${p.nama}',
+          ['Selisih (+/-)', 'Alasan'],
+          ['', aksi == 'awal' ? 'Stok awal' : '']);
+      if (v != null) msg(store.penyesuaianStok(p, dval(v[0]), v[1]));
+    }
+    if (aksi == 'kartu' && mounted) {
+      final gerak = store.trx.where((t) => t.ref == p.sku).toList().reversed;
+      await showDialog<void>(
+          context: context,
+          builder: (c) => AlertDialog(
+              title: Text('Kartu Stok ${p.nama}'),
+              content: SizedBox(
+                  width: double.maxFinite,
+                  child: ListView(shrinkWrap: true, children: [
+                    Text('Stok sekarang ${qtyFmt(p.stok)} ${p.satuan}'),
+                    for (final t in gerak)
+                      ListTile(
+                          dense: true,
+                          title: Text('${t.tipe} ${qtyFmt(t.qty)}'),
+                          subtitle: Text(
+                              '${tglFmt(t.tanggal)} • ${t.pihak} • ${rp(t.nilai)}')),
+                  ])),
+              actions: [
+                TextButton(
+                    onPressed: () => Navigator.pop(c),
+                    child: const Text('Tutup'))
+              ]));
+    }
+  }
+
+  Future<void> daftarBayar(String judulBayar, List<Transaksi> daftar) async {
+    final t = await pilih<Transaksi>(judulBayar, daftar,
+        (e) => '${e.pihak} • sisa ${rp(e.sisa)}\n${e.keterangan}');
+    if (t == null) return;
+    final v = await form('Pembayaran ${t.pihak}',
+        ['Nilai Bayar / Cicilan (sisa ${rp(t.sisa)})']);
+    if (v != null) {
+      store.bayar(t, dval(v[0]));
+      msg('Pembayaran tercatat, sisa ${rp(t.sisa)}');
+    }
+  }
+
+  Future<void> daftarMutasi(String unit) async {
+    const jenisStok = {
+      'BELI_TOKO', 'JUAL_TOKO', 'RETUR_JUAL_TOKO', 'RETUR_BELI_TOKO',
+      'PENYESUAIAN', 'BELI_LOG', 'ISSUE_BAHAN', 'PAKAI_BATCH', 'HASIL_WO',
+      'JUAL_KAYU', 'TRANSFER_TOKO'
+    };
+    final gerak = store.trx
+        .where((t) => t.unit == unit && jenisStok.contains(t.tipe))
+        .toList()
+        .reversed;
+    await showDialog<void>(
+        context: context,
+        builder: (c) => AlertDialog(
+            title: Text(unit == 'TB' ? 'Mutasi Stok Toko' : 'Mutasi Stok Kayu'),
+            content: SizedBox(
+                width: double.maxFinite,
+                child: gerak.isEmpty
+                    ? const Text('Belum ada mutasi')
+                    : ListView(shrinkWrap: true, children: [
+                        for (final t in gerak)
+                          ListTile(
+                              dense: true,
+                              title: Text('${t.tipe} • ${t.keterangan}'),
+                              subtitle: Text(
+                                  '${tglFmt(t.tanggal)} • qty ${qtyFmt(t.qty)} • ${t.pihak} • ${rp(t.nilai)}')),
+                      ])),
+            actions: [
+              TextButton(
+                  onPressed: () => Navigator.pop(c),
+                  child: const Text('Tutup'))
+            ]));
+  }
+
+  Future<void> daftarPihak(String judulPihak, List<Transaksi> sumber) async {
+    final saldo = <String, double>{};
+    for (final t in sumber) {
+      if (t.pihak.isNotEmpty) saldo[t.pihak] = (saldo[t.pihak] ?? 0) + t.sisa;
+    }
+    await showDialog<void>(
+        context: context,
+        builder: (c) => AlertDialog(
+            title: Text(judulPihak),
+            content: SizedBox(
+                width: double.maxFinite,
+                child: saldo.isEmpty
+                    ? const Text('Belum ada data')
+                    : ListView(shrinkWrap: true, children: [
+                        for (final e in saldo.entries)
+                          ListTile(
+                              dense: true,
+                              title: Text(e.key),
+                              trailing: Text(rp(e.value))),
+                      ])),
+            actions: [
+              TextButton(
+                  onPressed: () => Navigator.pop(c),
+                  child: const Text('Tutup'))
+            ]));
+  }
+
+  Future<void> formSkuBaru() async {
+    final v = await form('Tambah SKU Toko', [
+      'SKU', 'Nama Barang', 'Satuan', 'Kategori', 'Harga Jual',
+      'Stok Minimum', 'Safety Stock', 'Lead Time (hari)'
+    ]);
+    if (v == null) return;
+    msg(store.tambahSku(Product(v[0].trim(), v[1], v[2],
+        kategori: v[3],
+        hargaJual: dval(v[4]),
+        minStock: dval(v[5]),
+        safetyStock: dval(v[6]),
+        leadTime: dval(v[7]).round())));
+  }
+
+  Future<void> formLogBaru() async {
+    final v = await form('Register Log', [
+      'Supplier', 'Jenis Kayu', 'Grade', 'Panjang (m)', 'Dia Pangkal (cm)',
+      'Dia Ujung (cm)', 'Volume Final m3 (0=Smalian)', 'Harga Beli', 'Angkut',
+      'Bongkar', 'Biaya Langsung Lain', 'QC (PASS/HOLD/REJECT)',
+      'Kredit? (y/n)', 'Tempo (hari)'
+    ]);
+    if (v == null) return;
+    msg(store.registerLog(
+        LogKayu(store.nextId('LOG'), v[1], v[2], dval(v[3]), dval(v[4]),
+            dval(v[5]), dval(v[6]), dval(v[7]), 0,
+            supplier: v[0],
+            angkut: dval(v[8]),
+            bongkar: dval(v[9]),
+            biayaLain: dval(v[10]),
+            qc: v[11].trim().isEmpty ? 'PASS' : v[11].trim().toUpperCase()),
+        kredit(v[12]),
+        dval(v[13])));
+  }
+
+  Future<void> formBatchBaru() async {
+    final v = await form('Batch Balok/Papan', [
+      'Nama', 'Qty', 'Satuan', 'Volume m3', 'Total Biaya',
+      'QC (PASS/HOLD/REJECT)'
+    ]);
+    if (v == null) return;
+    store.outputs.add(OutputKayu(store.nextId('BAT'), 'AWAL', 'BATCH', v[0],
+        dval(v[1]), v[2], dval(v[3]), dval(v[4]),
+        qc: v[5].trim().isEmpty ? 'PASS' : v[5].trim().toUpperCase()));
+    store.save();
+  }
+
+  Future<void> formWoBaru() async {
+    final v = await form('Work Order', [
+      'Produk Target', 'Spesifikasi', 'Qty Target', 'Biaya Konversi Awal',
+      'Overhead'
+    ]);
+    if (v == null) return;
+    store.wos.add(WorkOrder(store.nextId('WO'), v[0], v[1], dval(v[2]),
+        biayaKonversi: dval(v[3]), overhead: dval(v[4])));
+    store.save();
+  }
+
+  Future<void> pintuWo(String aksi) async {
+    final w = await pilih<WorkOrder>(
+        'Pilih WO Berjalan',
+        store.wos.where((e) => e.status == 'BUKA').toList(),
+        (e) => '${e.produk} (${e.id})');
+    if (w == null) return;
+    if (aksi == 'bahan') {
+      final log = await pilih<LogKayu>(
+          'Pilih Log',
+          store.logs.where((e) => e.sisaVol > 0).toList(),
+          (e) => '${e.jenis} ${e.grade} sisa ${e.sisaVol.toStringAsFixed(3)} m3');
+      if (log == null) return;
+      final v = await form('Keluarkan Bahan ke WO', ['Volume m3']);
+      if (v != null) msg(store.keluarkanBahan(w, log, dval(v[0])));
+    }
+    if (aksi == 'tahap') {
+      final v = await form('Tahap Produksi', [
+        'Tahap (Belah/Potong/Kering/Serut/Finishing/QC/Rework)', 'Biaya Tahap'
+      ]);
+      if (v != null) msg(store.tambahTahap(w, v[0], dval(v[1])));
+    }
+    if (aksi == 'hasil') {
+      final v = await form('Tutup WO — Hasil Produksi', [
+        'Output 1: KATEGORI|Nama|Qty|Satuan|Volume|NilaiJual|QC',
+        'Output 2 (boleh kosong)', 'Output 3 (boleh kosong)',
+        'Output 4 (boleh kosong)'
+      ]);
+      if (v == null) return;
+      final outs = <List<dynamic>>[];
+      for (final line in v) {
+        if (line.trim().isEmpty) continue;
+        final x = line.split('|');
+        if (x.length < 6) return msg('Format output salah: $line');
+        outs.add([
+          x[0].trim(), x[1].trim(), dval(x[2]), x[3].trim(), dval(x[4]),
+          dval(x[5]), x.length > 6 ? x[6].trim() : 'PASS'
+        ]);
+      }
+      msg(store.tutupWo(w, outs));
+    }
+  }
+
+  Future<void> pintuOutput(String aksi) async {
+    final o = await pilih<OutputKayu>(
+        'Pilih Output / Batch',
+        store.outputs.where((e) => e.sisaQty > 0).toList(),
+        (e) => '${e.nama} sisa ${qtyFmt(e.sisaQty)} ${e.satuan}');
+    if (o == null) return;
+    if (aksi == 'jual') {
+      final v = await form('Jual Kayu Langsung', [
+        'Customer', 'Qty', 'Harga Satuan', 'Kredit? (y/n)', 'Tempo (hari)'
+      ]);
+      if (v != null) {
+        msg(store.jualKayuLangsung(
+            o, v[0], dval(v[1]), dval(v[2]), kredit(v[3]), dval(v[4])));
+      }
+    }
+    if (aksi == 'transfer') {
+      final p = await pilih<Product>(
+          'SKU Toko Tujuan', store.products, (e) => '${e.nama} (${e.sku})');
+      if (p == null) return;
+      final v = await form(
+          'Transfer ke Gudang Toko (margin ${store.marginTransfer}%)', ['Qty']);
+      if (v != null) msg(store.transferKeToko(o, p.sku, dval(v[0])));
+    }
+    if (aksi == 'qc') {
+      final v = await form('QC Output ${o.id}', ['QC (PASS/HOLD/REJECT)'], [o.qc]);
+      if (v == null) return;
+      o.qc = v[0].trim().toUpperCase();
+      store.catatAudit('QC_OUTPUT', o.id, o.qc);
+      store.save();
+    }
+  }
+
   Widget toko() {
     final daftar = store.products
         .where((p) =>
@@ -1191,27 +1519,32 @@ class _HomeState extends State<Home> {
                 .contains(cariToko.toLowerCase()))
         .toList();
     return ListView(padding: const EdgeInsets.all(12), children: [
-      Row(children: [
-        const Expanded(
-            child: Text('Gudang Toko — Moving Average',
-                style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold))),
-        FilledButton.icon(
-            icon: const Icon(Icons.add),
-            label: const Text('SKU'),
-            onPressed: () async {
-              final v = await form('Tambah SKU Toko', [
-                'SKU', 'Nama Barang', 'Satuan', 'Kategori', 'Harga Jual',
-                'Stok Minimum', 'Safety Stock', 'Lead Time (hari)'
-              ]);
-              if (v == null) return;
-              msg(store.tambahSku(Product(v[0].trim(), v[1], v[2],
-                  kategori: v[3],
-                  hargaJual: dval(v[4]),
-                  minStock: dval(v[5]),
-                  safetyStock: dval(v[6]),
-                  leadTime: dval(v[7]).round())));
-            })
+      const Text('Gudang Toko — Moving Average',
+          style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+      const SizedBox(height: 8),
+      gridKotak([
+        kotak(Icons.inventory_2, 'SKU Baru', formSkuBaru),
+        kotak(Icons.shopping_cart, 'Beli', () => pintuSku('beli')),
+        kotak(Icons.point_of_sale, 'Jual', () => pintuSku('jual')),
+        kotak(Icons.assignment_return, 'Retur', () => pintuSku('retur')),
+        kotak(Icons.fact_check, 'Opname', () => pintuSku('opname')),
+        kotak(Icons.swap_horiz, 'Mutasi Stok', () => daftarMutasi('TB')),
+        kotak(Icons.receipt_long, 'Piutang',
+            () => daftarBayar('Piutang Customer Toko',
+                store.piutangList.where((e) => e.unit == 'TB').toList())),
+        kotak(Icons.payments, 'Hutang',
+            () => daftarBayar('Hutang Supplier Toko',
+                store.hutangList.where((e) => e.unit == 'TB').toList())),
+        kotak(Icons.local_shipping, 'Supplier',
+            () => daftarPihak('Supplier Toko',
+                store.hutangList.where((e) => e.unit == 'TB').toList())),
+        kotak(Icons.people, 'Customer',
+            () => daftarPihak('Customer Toko',
+                store.piutangList.where((e) => e.unit == 'TB').toList())),
+        kotak(Icons.menu_book, 'Kartu Stok', () => pintuSku('kartu')),
+        kotak(Icons.playlist_add, 'Stok Awal', () => pintuSku('awal')),
       ]),
+      const SizedBox(height: 8),
       cari('Cari barang / SKU / kategori',
           (s) => setState(() => cariToko = s)),
       for (final p in daftar)
@@ -1330,62 +1663,27 @@ class _HomeState extends State<Home> {
     bool cocok(String s) =>
         s.toLowerCase().contains(cariKayu.toLowerCase());
     return ListView(padding: const EdgeInsets.all(12), children: [
-      Wrap(spacing: 8, children: [
-        FilledButton.icon(
-            icon: const Icon(Icons.add),
-            label: const Text('Log'),
-            onPressed: () async {
-              final v = await form('Register Log', [
-                'Supplier', 'Jenis Kayu', 'Grade', 'Panjang (m)',
-                'Dia Pangkal (cm)', 'Dia Ujung (cm)',
-                'Volume Final m3 (0=Smalian)', 'Harga Beli', 'Angkut',
-                'Bongkar', 'Biaya Langsung Lain', 'QC (PASS/HOLD/REJECT)',
-                'Kredit? (y/n)', 'Tempo (hari)'
-              ]);
-              if (v == null) return;
-              msg(store.registerLog(
-                  LogKayu(store.nextId('LOG'), v[1], v[2], dval(v[3]),
-                      dval(v[4]), dval(v[5]), dval(v[6]), dval(v[7]), 0,
-                      supplier: v[0],
-                      angkut: dval(v[8]),
-                      bongkar: dval(v[9]),
-                      biayaLain: dval(v[10]),
-                      qc: v[11].trim().isEmpty
-                          ? 'PASS'
-                          : v[11].trim().toUpperCase()),
-                  kredit(v[12]),
-                  dval(v[13])));
-            }),
-        FilledButton.icon(
-            icon: const Icon(Icons.add),
-            label: const Text('Batch'),
-            onPressed: () async {
-              final v = await form('Batch Balok/Papan', [
-                'Nama', 'Qty', 'Satuan', 'Volume m3', 'Total Biaya',
-                'QC (PASS/HOLD/REJECT)'
-              ]);
-              if (v == null) return;
-              store.outputs.add(OutputKayu(store.nextId('BAT'), 'AWAL',
-                  'BATCH', v[0], dval(v[1]), v[2], dval(v[3]), dval(v[4]),
-                  qc: v[5].trim().isEmpty
-                      ? 'PASS'
-                      : v[5].trim().toUpperCase()));
-              store.save();
-            }),
-        FilledButton.icon(
-            icon: const Icon(Icons.add),
-            label: const Text('WO'),
-            onPressed: () async {
-              final v = await form('Work Order', [
-                'Produk Target', 'Spesifikasi', 'Qty Target',
-                'Biaya Konversi Awal', 'Overhead'
-              ]);
-              if (v == null) return;
-              store.wos.add(WorkOrder(store.nextId('WO'), v[0], v[1],
-                  dval(v[2]),
-                  biayaKonversi: dval(v[3]), overhead: dval(v[4])));
-              store.save();
-            }),
+      const Text('Gudang Kayu — Log, WO, Output',
+          style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+      const SizedBox(height: 8),
+      gridKotak([
+        kotak(Icons.forest, 'Log Baru', formLogBaru),
+        kotak(Icons.layers, 'Batch', formBatchBaru),
+        kotak(Icons.precision_manufacturing, 'WO Baru', formWoBaru),
+        kotak(Icons.output, 'Bahan WO', () => pintuWo('bahan')),
+        kotak(Icons.ios_share, 'Hasil WO', () => pintuWo('hasil')),
+        kotak(Icons.timeline, 'Tahap WO', () => pintuWo('tahap')),
+        kotak(Icons.point_of_sale, 'Jual Output', () => pintuOutput('jual')),
+        kotak(Icons.storefront, 'Transfer Toko',
+            () => pintuOutput('transfer')),
+        kotak(Icons.verified, 'QC Output', () => pintuOutput('qc')),
+        kotak(Icons.swap_horiz, 'Mutasi Stok', () => daftarMutasi('WK')),
+        kotak(Icons.receipt_long, 'Piutang Kayu',
+            () => daftarBayar('Piutang Customer Kayu',
+                store.piutangList.where((e) => e.unit == 'WK').toList())),
+        kotak(Icons.payments, 'Hutang Log',
+            () => daftarBayar('Hutang Supplier Log',
+                store.hutangList.where((e) => e.unit == 'WK').toList())),
       ]),
       const SizedBox(height: 8),
       cari('Cari log / WO / output', (s) => setState(() => cariKayu = s)),
