@@ -855,7 +855,7 @@ class _HomeState extends State<Home> {
   Widget build(BuildContext c) {
     final pages = [dashboard(), toko(), kayu(), laporan()];
     return Scaffold(
-      appBar: AppBar(title: const Text('Mini ERP — Toko & Olah Kayu')),
+      appBar: AppBar(title: const Text('Mini ERP — Toko & Olah Kayu • build ' + String.fromEnvironment('BUILD_NO', defaultValue: 'lokal'))),
       body: pages[tab],
       bottomNavigationBar: NavigationBar(
           selectedIndex: tab,
