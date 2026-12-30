@@ -105,4 +105,52 @@ void main() {
     expect(s.restoreJson(backup.backupJson()), isNull);
     expect(s.products.single.sku, 'SKU2');
   });
+  test('Master pihak, nota multi, limit, pembayaran, impor anti-duplikat', () {
+    final s = Store();
+    s.tambahSku(Product('SMN', 'Semen', 'sak', hargaJual: 60000));
+    s.tambahSku(Product('PSR', 'Pasir', 'm3', hargaJual: 250000));
+    expect(s.tambahPihak('PT Sumber', 'Supplier', 'TB', 30, 0, ''), isNull);
+    expect(s.tambahPihak('PT Sumber', 'Supplier', 'TB', 30, 0, ''), isNotNull);
+    expect(s.tambahPihak('Pak Budi', 'Customer', 'TB', 14, 1000000, ''), isNull);
+    // Nota beli 2 baris kredit
+    expect(
+        s.notaToko(true, 'PT Sumber', [
+          ['SMN', 100.0, 50000.0],
+          ['PSR', 10.0, 200000.0],
+        ], true, 30),
+        isNull);
+    expect(s.products[0].stok, 100);
+    expect(s.hutang, 7000000);
+    // Nota jual melebihi limit kredit ditolak utuh
+    expect(
+        s.notaToko(false, 'Pak Budi', [
+          ['SMN', 50.0, 60000.0],
+        ], true, 14),
+        isNotNull);
+    expect(s.products[0].stok, 100);
+    // Nota jual dalam limit, lalu cicil 2x tercatat riwayatnya
+    expect(
+        s.notaToko(false, 'Pak Budi', [
+          ['SMN', 10.0, 60000.0],
+        ], true, 14),
+        isNull);
+    final inv = s.piutangList.single;
+    s.bayar(inv, 200000, 'Transfer');
+    s.bayar(inv, 400000);
+    expect(inv.sisa, 0);
+    expect(s.pembayaran.length, 2);
+    expect(s.pembayaran.first['metode'], 'Transfer');
+    // Impor CSV: masuk sekali, kedua duplikat dilewati
+    const csv = 'BELI;SMN;10;51000;PT Sumber\nJUAL;SMN;5;61000;Pak Budi';
+    final (masuk, _, _) = s.imporCsv(csv);
+    expect(masuk, 2);
+    final (masuk2, dilewati2, _) = s.imporCsv(csv);
+    expect(masuk2, 0);
+    expect(dilewati2, 2);
+    // Backup memuat pihak + pembayaran
+    final s2 = Store();
+    expect(s2.restoreJson(s.backupJson()), isNull);
+    expect(s2.pihak.length, 2);
+    expect(s2.pembayaran.length, 2);
+  });
 }

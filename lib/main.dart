@@ -221,6 +221,10 @@ class Store extends ChangeNotifier {
   List<Map<String, dynamic>> audit = [];
   Map<String, int> counters = {};
   double marginTransfer = 10, toleransiYield = 2;
+  List<Map<String, dynamic>> pihak = [];
+  List<Map<String, dynamic>> pembayaran = [];
+  Set<String> imporIds = {};
+  double fastHari = 30, slowHari = 90;
 
   // ID standar Bab 4.3: PREFIX-YYYYMM-0001, unik, tidak ikut nomor baris
   String nextId(String prefix) {
@@ -257,6 +261,10 @@ class Store extends ChangeNotifier {
         'outputs': outputs.map((e) => e.toJson()).toList(),
         'trx': trx.map((e) => e.toJson()).toList(),
         'audit': audit, 'counters': counters, 'margin': marginTransfer,
+        'pihak': pihak, 'pembayaran': pembayaran,
+        'imporIds': imporIds.toList(),
+        'fastHari': fastHari, 'slowHari': slowHari,
+        'toleransiYield': toleransiYield,
       };
   void muatJson(Map j) {
     // Urai semua ke daftar sementara dulu; data asli hanya diganti
@@ -277,6 +285,15 @@ class Store extends ChangeNotifier {
     final countersBaru = ((j['counters'] ?? {}) as Map)
         .map((k, v) => MapEntry(k.toString(), (v as num).toInt()));
     final marginBaru = _d(j['margin'], 10);
+    final pihakBaru =
+        ((j['pihak'] ?? []) as List).cast<Map<String, dynamic>>();
+    final pembayaranBaru =
+        ((j['pembayaran'] ?? []) as List).cast<Map<String, dynamic>>();
+    final imporBaru =
+        ((j['imporIds'] ?? []) as List).map((e) => e.toString()).toSet();
+    final fastBaru = _d(j['fastHari'], 30);
+    final slowBaru = _d(j['slowHari'], 90);
+    final toleransiBaru = _d(j['toleransiYield'], 2);
     products = productsBaru;
     logs = logsBaru;
     wos = wosBaru;
@@ -285,6 +302,12 @@ class Store extends ChangeNotifier {
     audit = auditBaru;
     counters = countersBaru;
     marginTransfer = marginBaru;
+    pihak = pihakBaru;
+    pembayaran = pembayaranBaru;
+    imporIds = imporBaru;
+    fastHari = fastBaru;
+    slowHari = slowBaru;
+    toleransiYield = toleransiBaru;
   }
 
   Future<void> load() async {
@@ -464,9 +487,9 @@ class Store extends ChangeNotifier {
     final t = terakhirJual(p);
     if (t == null) return 'Non-moving';
     final hari = DateTime.now().difference(t).inDays;
-    if (hari <= 30) return 'Fast moving';
-    if (hari <= 60) return 'Normal';
-    if (hari <= 90) return 'Slow moving';
+    if (hari <= fastHari) return 'Fast moving';
+    if (hari <= (fastHari + slowHari) / 2) return 'Normal';
+    if (hari <= slowHari) return 'Slow moving';
     return 'Non-moving';
   }
 
@@ -759,9 +782,122 @@ class Store extends ChangeNotifier {
     return null;
   }
 
-  void bayar(Transaksi t, double nilai) {
-    t.dibayar = min(t.nilai, t.dibayar + nilai);
+  void bayar(Transaksi t, double nilai, [String metode = 'Tunai']) {
+    final masuk = min(t.sisa, max(0.0, nilai));
+    if (masuk <= 0) return;
+    t.dibayar += masuk;
+    pembayaran.add({
+      'id': nextId('PAY'), 'trxId': t.id, 'pihak': t.pihak,
+      'tanggal': DateTime.now().toIso8601String(),
+      'nilai': masuk, 'metode': metode, 'unit': t.unit,
+    });
     save();
+  }
+
+
+  String? tambahPihak(String nama, String jenis, String unit, double termin,
+      double limit, String telepon) {
+    if (nama.trim().isEmpty) return 'Nama pihak kosong';
+    if (pihak.any((e) =>
+        e['nama'].toString().toLowerCase() == nama.trim().toLowerCase() &&
+        e['jenis'] == jenis)) {
+      return 'Pihak sudah ada di master';
+    }
+    pihak.add({
+      'id': nextId(jenis == 'Supplier' ? 'SUP' : 'CUS'),
+      'nama': nama.trim(), 'jenis': jenis, 'unit': unit,
+      'termin': termin, 'limit': limit, 'telepon': telepon, 'aktif': true,
+    });
+    catatAudit('MASTER_PIHAK', nama.trim(), jenis);
+    save();
+    return null;
+  }
+
+  // Nota multi-barang: validasi semua baris dulu, baru posting satu per satu
+  // lewat mesin beli/jual yang sama. Baris: [sku, qty, harga]
+  String? notaToko(bool beli, String pihakNama, List<List<dynamic>> baris,
+      bool kredit, double tempoHari) {
+    if (baris.isEmpty) return 'Nota kosong';
+    for (final b in baris) {
+      final p = products.where((e) => e.sku == b[0]).firstOrNull;
+      if (p == null) return 'SKU ${b[0]} tidak ditemukan';
+      if ((b[1] as double) <= 0) return 'Qty ${b[0]} tidak valid';
+      if (!beli && (b[1] as double) > p.stok) {
+        return 'Stok ${p.nama} tidak cukup (${qtyFmt(p.stok)})';
+      }
+    }
+    // Limit kredit customer dari master pihak
+    if (!beli && kredit) {
+      final m = pihak.where((e) => e['nama'] == pihakNama).firstOrNull;
+      final limit = _d(m?['limit']);
+      if (limit > 0) {
+        final total = baris.fold<double>(
+            0, (a, b) => a + (b[1] as double) * (b[2] as double));
+        final terbuka = piutangList
+            .where((e) => e.pihak == pihakNama)
+            .fold<double>(0, (a, e) => a + e.sisa);
+        if (terbuka + total > limit) {
+          return 'Melebihi limit kredit ${rp(limit)} (terbuka ${rp(terbuka)})';
+        }
+      }
+    }
+    for (final b in baris) {
+      final p = products.firstWhere((e) => e.sku == b[0]);
+      final e = beli
+          ? beliToko(p, pihakNama, b[1] as double, b[2] as double, 0, 0, 0,
+              kredit, tempoHari)
+          : jualToko(p, pihakNama, b[1] as double, b[2] as double, 0, kredit,
+              tempoHari);
+      if (e != null) return e;
+    }
+    return null;
+  }
+
+  // Impor file export iPOS (CSV titik-koma): staging + validasi + anti-duplikat.
+  // Format baris: TIPE;SKU;QTY;HARGA;PIHAK   TIPE = BELI atau JUAL
+  (int, int, String) imporCsv(String teks) {
+    var masuk = 0, dilewati = 0;
+    final galat = <String>[];
+    for (final baris in teks.split('\n')) {
+      final t = baris.trim();
+      if (t.isEmpty || t.toUpperCase().startsWith('TIPE')) continue;
+      if (imporIds.contains(t)) {
+        dilewati++;
+        continue;
+      }
+      final x = t.split(';');
+      if (x.length < 5) {
+        galat.add(t);
+        continue;
+      }
+      final p = products.where((e) => e.sku == x[1].trim()).firstOrNull;
+      if (p == null) {
+        galat.add('SKU ${x[1]} belum ada di master');
+        continue;
+      }
+      final qty = dval(x[2]), harga = dval(x[3]);
+      final e = x[0].trim().toUpperCase() == 'BELI'
+          ? beliToko(p, x[4].trim(), qty, harga, 0, 0, 0, false, 0)
+          : jualToko(p, x[4].trim(), qty, harga, 0, false, 0);
+      if (e != null) {
+        galat.add(e);
+      } else {
+        imporIds.add(t);
+        masuk++;
+      }
+    }
+    save();
+    return (masuk, dilewati, galat.take(3).join(' | '));
+  }
+
+  Map<String, double> agregat(String tipe, String Function(Transaksi) kunci,
+      [double Function(Transaksi)? nilai]) {
+    final m = <String, double>{};
+    for (final t in aktif.where((e) => e.tipe == tipe)) {
+      final k = kunci(t);
+      m[k] = (m[k] ?? 0) + (nilai?.call(t) ?? t.nilai);
+    }
+    return m;
   }
 
   // Bab 7.4: posting tidak diedit, koreksi lewat pembalik + audit
@@ -855,7 +991,7 @@ class _HomeState extends State<Home> {
   Widget build(BuildContext c) {
     final pages = [dashboard(), toko(), kayu(), laporan()];
     return Scaffold(
-      appBar: AppBar(title: const Text('Mini ERP — Toko & Olah Kayu • build ' + String.fromEnvironment('BUILD_NO', defaultValue: 'lokal'))),
+      appBar: AppBar(title: const Text('Mini ERP — Toko & Olah Kayu • build ${String.fromEnvironment('BUILD_NO', defaultValue: 'lokal')}')),
       body: pages[tab],
       bottomNavigationBar: NavigationBar(
           selectedIndex: tab,
@@ -1312,10 +1448,11 @@ class _HomeState extends State<Home> {
     final t = await pilih<Transaksi>(judulBayar, daftar,
         (e) => '${e.pihak} • sisa ${rp(e.sisa)}\n${e.keterangan}');
     if (t == null) return;
-    final v = await form('Pembayaran ${t.pihak}',
-        ['Nilai Bayar / Cicilan (sisa ${rp(t.sisa)})']);
+    final v = await form('Pembayaran ${t.pihak}', [
+      'Nilai Bayar / Cicilan (sisa ${rp(t.sisa)})', 'Metode (Tunai/Transfer)'
+    ], ['', 'Tunai']);
     if (v != null) {
-      store.bayar(t, dval(v[0]));
+      store.bayar(t, dval(v[0]), v[1].trim().isEmpty ? 'Tunai' : v[1].trim());
       msg('Pembayaran tercatat, sisa ${rp(t.sisa)}');
     }
   }
@@ -1378,6 +1515,81 @@ class _HomeState extends State<Home> {
                   onPressed: () => Navigator.pop(c),
                   child: const Text('Tutup'))
             ]));
+  }
+
+
+  Future<void> formMasterPihak(String unit) async {
+    final ada = store.pihak.where((e) => e['unit'] == unit).toList();
+    final aksi = await pilih<String>(
+        'Master Pihak ${unit == 'TB' ? 'Toko' : 'Kayu'}',
+        ['+ Tambah Pihak', ...ada.map((e) => '${e['jenis']}: ${e['nama']}')],
+        (e) => e);
+    if (aksi == null) return;
+    if (aksi.startsWith('+')) {
+      final v = await form('Tambah Pihak', [
+        'Nama', 'Jenis (Customer/Supplier/Sales)', 'Termin (hari)',
+        'Limit Kredit', 'Telepon'
+      ]);
+      if (v != null) {
+        msg(store.tambahPihak(v[0], v[1].trim().isEmpty ? 'Customer' : v[1].trim(),
+            unit, dval(v[2]), dval(v[3]), v[4]));
+      }
+    } else {
+      final nama = aksi.split(': ').last;
+      final piutang = store.piutangList
+          .where((e) => e.pihak == nama)
+          .fold<double>(0, (a, e) => a + e.sisa);
+      final hutang = store.hutangList
+          .where((e) => e.pihak == nama)
+          .fold<double>(0, (a, e) => a + e.sisa);
+      msg('$nama • piutang ${rp(piutang)} • hutang ${rp(hutang)}');
+    }
+  }
+
+  Future<void> formParameter() async {
+    final v = await form('Parameter Sistem', [
+      'Margin Transfer Kayu ke Toko (%)', 'Toleransi Yield (%)',
+      'Fast Moving (hari)', 'Slow Moving (hari)'
+    ], [
+      '${store.marginTransfer}', '${store.toleransiYield}',
+      '${store.fastHari}', '${store.slowHari}'
+    ]);
+    if (v == null) return;
+    store.marginTransfer = dval(v[0]);
+    store.toleransiYield = dval(v[1]);
+    store.fastHari = dval(v[2]);
+    store.slowHari = dval(v[3]);
+    store.catatAudit('PARAMETER', 'SISTEM', 'Parameter diubah');
+    store.save();
+    msg('Parameter tersimpan');
+  }
+
+  Future<void> formNota(bool beli) async {
+    final v = await form(beli ? 'Nota Pembelian' : 'Nota Penjualan', [
+      beli ? 'Supplier' : 'Customer',
+      'Baris 1: SKU|Qty|Harga', 'Baris 2 (boleh kosong)',
+      'Baris 3 (boleh kosong)', 'Baris 4 (boleh kosong)',
+      'Kredit? (y/n)', 'Tempo (hari)'
+    ]);
+    if (v == null) return;
+    final baris = <List<dynamic>>[];
+    for (final line in v.sublist(1, 5)) {
+      if (line.trim().isEmpty) continue;
+      final x = line.split('|');
+      if (x.length < 3) return msg('Format baris salah: $line');
+      baris.add([x[0].trim(), dval(x[1]), dval(x[2])]);
+    }
+    msg(store.notaToko(beli, v[0], baris, kredit(v[5]), dval(v[6])));
+  }
+
+  Future<void> formImpor() async {
+    final v = await form('Impor iPOS (CSV titik-koma)', [
+      'Tempel baris: TIPE;SKU;QTY;HARGA;PIHAK'
+    ]);
+    if (v == null) return;
+    final (masuk, dilewati, galat) = store.imporCsv(v[0]);
+    msg('Impor: $masuk masuk, $dilewati duplikat dilewati'
+        '${galat.isEmpty ? '' : ' • $galat'}');
   }
 
   Future<void> formSkuBaru() async {
@@ -1543,6 +1755,10 @@ class _HomeState extends State<Home> {
                 store.piutangList.where((e) => e.unit == 'TB').toList())),
         kotak(Icons.menu_book, 'Kartu Stok', () => pintuSku('kartu')),
         kotak(Icons.playlist_add, 'Stok Awal', () => pintuSku('awal')),
+        kotak(Icons.receipt, 'Nota Beli', () => formNota(true)),
+        kotak(Icons.receipt_long, 'Nota Jual', () => formNota(false)),
+        kotak(Icons.contacts, 'Master Pihak', () => formMasterPihak('TB')),
+        kotak(Icons.upload_file, 'Impor iPOS', formImpor),
       ]),
       const SizedBox(height: 8),
       cari('Cari barang / SKU / kategori',
@@ -1684,6 +1900,15 @@ class _HomeState extends State<Home> {
         kotak(Icons.payments, 'Hutang Log',
             () => daftarBayar('Hutang Supplier Log',
                 store.hutangList.where((e) => e.unit == 'WK').toList())),
+        kotak(Icons.contacts, 'Master Pihak', () => formMasterPihak('WK')),
+        kotak(Icons.tune, 'Parameter', formParameter),
+        kotak(Icons.upload_file, 'Impor iPOS', formImpor),
+        kotak(Icons.account_balance_wallet, 'Kas / Biaya', () async {
+          final v = await form('Kas Keluar Kayu', ['Untuk', 'Nilai', 'Keterangan']);
+          if (v != null) {
+            msg(store.catatKas('KAS_KELUAR', v[0], dval(v[1]), v[2]));
+          }
+        }),
       ]),
       const SizedBox(height: 8),
       cari('Cari log / WO / output', (s) => setState(() => cariKayu = s)),
@@ -1982,6 +2207,25 @@ class _HomeState extends State<Home> {
       for (final w in store.wos)
         card('${w.produk} (${w.status})',
             'bahan ${w.volBahan.toStringAsFixed(2)} m3 • biaya ${rp(w.totalBiaya)}'),
+
+      judul('Penjualan per Customer'),
+      for (final e in store.agregat('JUAL_TOKO', (t) => t.pihak).entries)
+        card(e.key.isEmpty ? 'Tanpa Nama' : e.key, rp(e.value)),
+      for (final e in store.agregat('JUAL_KAYU', (t) => t.pihak).entries)
+        card('Kayu: ${e.key.isEmpty ? 'Tanpa Nama' : e.key}', rp(e.value)),
+      judul('Pembelian per Supplier'),
+      for (final e in store.agregat('BELI_TOKO', (t) => t.pihak).entries)
+        card(e.key.isEmpty ? 'Tanpa Nama' : e.key, rp(e.value)),
+      for (final e in store.agregat('BELI_LOG', (t) => t.pihak).entries)
+        card('Log: ${e.key.isEmpty ? 'Tanpa Nama' : e.key}', rp(e.value)),
+      judul('Margin per SKU'),
+      for (final e
+          in store.agregat('JUAL_TOKO', (t) => t.ref, (t) => t.laba).entries)
+        card(e.key, 'laba ${rp(e.value)}'),
+      judul('Riwayat Pembayaran Terakhir'),
+      for (final p in store.pembayaran.reversed.take(15))
+        card('${p['pihak']} • ${p['metode']}',
+            '${p['id']} • ${rp(_d(p['nilai']))} • ${p['tanggal'].toString().substring(0, 10)}'),
       judul('Audit Terakhir'),
       for (final a in store.audit.reversed.take(10))
         card('${a['aksi']} • ${a['record']}', '${a['alasan']}'),
