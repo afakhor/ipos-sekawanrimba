@@ -153,4 +153,34 @@ void main() {
     expect(s2.pihak.length, 2);
     expect(s2.pembayaran.length, 2);
   });
+  test('BEP, anti-minus nota, margin periode', () {
+    final s = Store();
+    s.tambahSku(Product('SMN', 'Semen', 'sak', hargaJual: 60000));
+    expect(s.beliToko(s.products[0], 'PT Sumber', 100, 50000, 0, 0, 0, true, 30),
+        isNull);
+    // Di bawah BEP 55.000 ditolak
+    expect(s.jualToko(s.products[0], 'Budi', 10, 54000, 0, false, 0), isNotNull);
+    expect(s.products[0].stok, 100);
+    // Nota SKU sama dua baris melebihi stok ditolak utuh
+    expect(
+        s.notaToko(false, 'Budi', [
+          ['SMN', 60.0, 60000.0],
+          ['SMN', 60.0, 60000.0],
+        ], false, 0),
+        isNotNull);
+    expect(s.products[0].stok, 100);
+    // Jual sah: omset 600rb, HPP 500rb, margin 16,7%
+    expect(s.jualToko(s.products[0], 'Budi', 10, 60000, 0, false, 0), isNull);
+    final n = DateTime.now();
+    final r = s.ringkasPeriode(
+        DateTime(n.year, n.month, n.day),
+        DateTime(n.year, n.month, n.day).add(const Duration(days: 1)));
+    expect(r['omset'], 600000);
+    expect(r['hpp'], 500000);
+    expect(r['labaKotor'], 100000);
+    expect(r['margin']!, closeTo(16.67, 0.01));
+    expect(s.slowfastInfo(s.products[0]), contains('terjual 30 hari 10'));
+    // Modal kerja: stok 90x50rb + piutang 0 - hutang 5jt
+    expect(s.modalKerjaToko, 4500000 - 5000000);
+  });
 }

@@ -555,6 +555,10 @@ class Store extends ChangeNotifier {
     }
     final omset = qty * harga - diskon;
     if (omset < 0) return 'Diskon melebihi nilai penjualan';
+    final bep = p.hpp * 1.10;
+    if (p.hpp > 0 && omset / qty < bep) {
+      return 'Harga di bawah BEP ${rp(bep)} (HPP ${rp(p.hpp)} x110%), simpan ditolak';
+    }
     final hpp = qty * p.hpp;
     p.stok -= qty;
     _catat(
@@ -818,12 +822,20 @@ class Store extends ChangeNotifier {
   String? notaToko(bool beli, String pihakNama, List<List<dynamic>> baris,
       bool kredit, double tempoHari) {
     if (baris.isEmpty) return 'Nota kosong';
+    final totalQty = <String, double>{};
+    for (final b in baris) {
+      totalQty[b[0] as String] =
+          (totalQty[b[0] as String] ?? 0) + (b[1] as double);
+    }
     for (final b in baris) {
       final p = products.where((e) => e.sku == b[0]).firstOrNull;
       if (p == null) return 'SKU ${b[0]} tidak ditemukan';
       if ((b[1] as double) <= 0) return 'Qty ${b[0]} tidak valid';
-      if (!beli && (b[1] as double) > p.stok) {
-        return 'Stok ${p.nama} tidak cukup (${qtyFmt(p.stok)})';
+      if (!beli && totalQty[b[0]]! > p.stok) {
+        return 'Stok ${p.nama} tidak cukup (${qtyFmt(p.stok)}), nota ditolak utuh';
+      }
+      if (!beli && p.hpp > 0 && (b[2] as double) < p.hpp * 1.10) {
+        return 'Harga ${p.nama} di bawah BEP ${rp(p.hpp * 1.10)}, nota ditolak utuh';
       }
     }
     // Limit kredit customer dari master pihak
@@ -889,6 +901,54 @@ class Store extends ChangeNotifier {
     save();
     return (masuk, dilewati, galat.take(3).join(' | '));
   }
+
+
+  // slowfast: turnover + hari stok dari mutasi jual 30 hari
+  String slowfastInfo(Product p) {
+    final sejak = DateTime.now().subtract(const Duration(days: 30));
+    final qty30 = aktif
+        .where((e) =>
+            e.tipe == 'JUAL_TOKO' && e.ref == p.sku && e.tanggal.isAfter(sejak))
+        .fold<double>(0, (a, e) => a + e.qty);
+    if (qty30 <= 0) return 'Tidur-Mati • terjual 30 hari 0';
+    final hariStok = p.stok / (qty30 / 30);
+    final label = hariStok <= 30 ? 'Fast' : (hariStok <= 90 ? 'Slow' : 'Tidur');
+    return '$label • terjual 30 hari ${qtyFmt(qty30)} • stok cukup ${hariStok.round()} hari';
+  }
+
+  // Ringkasan modal/omset/HPP/laba/margin toko satu periode [awal, akhir)
+  Map<String, double> ringkasPeriode(DateTime awal, DateTime akhir) {
+    bool dalam(Transaksi t) =>
+        !t.tanggal.isBefore(awal) && t.tanggal.isBefore(akhir);
+    final jual = aktif.where((e) => e.tipe == 'JUAL_TOKO' && dalam(e));
+    final retur = aktif.where((e) => e.tipe == 'RETUR_JUAL_TOKO' && dalam(e));
+    final omset = jual.fold<double>(0, (a, e) => a + e.nilai) -
+        retur.fold<double>(0, (a, e) => a + e.nilai);
+    final hpp = jual.fold<double>(0, (a, e) => a + e.hpp) -
+        retur.fold<double>(0, (a, e) => a + e.hpp);
+    final beli = aktif
+        .where((e) => e.tipe == 'BELI_TOKO' && dalam(e))
+        .fold<double>(0, (a, e) => a + e.nilai);
+    final biaya = aktif
+        .where((e) => e.tipe == 'BIAYA_TB' && dalam(e))
+        .fold<double>(0, (a, e) => a + e.nilai);
+    final labaKotor = omset - hpp;
+    return {
+      'omset': omset, 'hpp': hpp, 'labaKotor': labaKotor,
+      'margin': omset == 0 ? 0 : labaKotor / omset * 100,
+      'beli': beli, 'biaya': biaya, 'labaOperasi': labaKotor - biaya,
+    };
+  }
+
+  // Modal kerja toko sekarang: stok + piutang toko - hutang toko
+  double get modalKerjaToko =>
+      nilaiStokToko +
+      piutangList
+          .where((e) => e.unit == 'TB')
+          .fold<double>(0, (a, e) => a + e.sisa) -
+      hutangList
+          .where((e) => e.unit == 'TB')
+          .fold<double>(0, (a, e) => a + e.sisa);
 
   Map<String, double> agregat(String tipe, String Function(Transaksi) kunci,
       [double Function(Transaksi)? nilai]) {
@@ -1414,10 +1474,20 @@ class _HomeState extends State<Home> {
     }
     if (aksi == 'opname' || aksi == 'awal') {
       final v = await form(
-          aksi == 'awal' ? 'Stok Awal ${p.nama}' : 'Opname ${p.nama}',
-          ['Selisih (+/-)', 'Alasan'],
-          ['', aksi == 'awal' ? 'Stok awal' : '']);
-      if (v != null) msg(store.penyesuaianStok(p, dval(v[0]), v[1]));
+          aksi == 'awal' ? 'Stok Awal ${p.nama}' : 'Opname ${p.nama}', [
+        'Selisih (+/-)', 'Alasan',
+        'Jika minus: Jenis (Retur Supplier/Rusak/Alasan Lain)',
+        'Harga Retur (boleh 0)', 'Pihak'
+      ], ['', aksi == 'awal' ? 'Stok awal' : '', 'Rusak', '0', '']);
+      if (v != null) {
+        final selisih = dval(v[0]);
+        if (selisih < 0 && v[2].contains('Supplier') && dval(v[3]) > 0) {
+          msg(store.returBeliToko(p, v[4], -selisih, dval(v[3])));
+        } else {
+          msg(store.penyesuaianStok(
+              p, selisih, selisih < 0 ? '${v[2]}: ${v[1]}' : v[1]));
+        }
+      }
     }
     if (aksi == 'kartu' && mounted) {
       final gerak = store.trx.where((t) => t.ref == p.sku).toList().reversed;
@@ -2094,6 +2164,28 @@ class _HomeState extends State<Home> {
     ]);
   }
 
+
+  List<(String, DateTime, DateTime)> _periodeBanding() {
+    final n = DateTime.now();
+    final hari = DateTime(n.year, n.month, n.day);
+    return [
+      ('Hari Ini', hari, hari.add(const Duration(days: 1))),
+      ('Kemarin', hari.subtract(const Duration(days: 1)), hari),
+      ('Bulan Ini', DateTime(n.year, n.month), DateTime(n.year, n.month + 1)),
+      ('Bulan Lalu', DateTime(n.year, n.month - 1), DateTime(n.year, n.month)),
+      ('Tahun Ini', DateTime(n.year), DateTime(n.year + 1)),
+      ('Tahun Lalu', DateTime(n.year - 1), DateTime(n.year)),
+    ];
+  }
+
+  String _teksPeriode(DateTime awal, DateTime akhir) {
+    final r = store.ringkasPeriode(awal, akhir);
+    return 'omset ${rp(r['omset']!)} • modal/HPP ${rp(r['hpp']!)} • '
+        'laba kotor ${rp(r['labaKotor']!)} • margin ${r['margin']!.toStringAsFixed(1)}% • '
+        'beli ${rp(r['beli']!)} • biaya ${rp(r['biaya']!)} • '
+        'laba operasi ${rp(r['labaOperasi']!)}';
+  }
+
   Widget laporan() {
     final agingPiutang = store.aging(store.piutangList);
     final agingHutang = store.aging(store.hutangList);
@@ -2189,6 +2281,29 @@ class _HomeState extends State<Home> {
               }
             }),
       ]),
+
+      judul('Modal & Margin Toko per Periode'),
+      card('Modal Kerja Toko Sekarang',
+          'stok ${rp(store.nilaiStokToko)} + piutang - hutang = ${rp(store.modalKerjaToko)}'),
+      for (final (label, a, b) in _periodeBanding())
+        card(label, _teksPeriode(a, b)),
+      OutlinedButton.icon(
+          icon: const Icon(Icons.date_range),
+          label: const Text('Bandingkan Antar Tanggal'),
+          onPressed: () async {
+            final v = await form('Bandingkan Antar Tanggal', [
+              'Tanggal Awal (YYYY-MM-DD)', 'Tanggal Akhir (YYYY-MM-DD)',
+              'Tanggal Awal Pembanding', 'Tanggal Akhir Pembanding'
+            ]);
+            if (v == null) return;
+            DateTime? tgl(String x) => DateTime.tryParse(x.trim());
+            final a1 = tgl(v[0]), a2 = tgl(v[1]), b1 = tgl(v[2]), b2 = tgl(v[3]);
+            if (a1 == null || a2 == null || b1 == null || b2 == null) {
+              return msg('Format tanggal YYYY-MM-DD');
+            }
+            msg('${_teksPeriode(a1, a2.add(const Duration(days: 1)))}\n'
+                'vs ${_teksPeriode(b1, b2.add(const Duration(days: 1)))}');
+          }),
       judul('Laba Rugi'),
       card('Toko: Omset / Laba Kotor / Biaya / Operasi',
           '${rp(store.omsetToko)} / ${rp(store.labaToko)} / ${rp(store.biayaToko)} / ${rp(store.labaOperasiToko)}'),
@@ -2202,7 +2317,7 @@ class _HomeState extends State<Home> {
       judul('Analisis Barang Toko'),
       for (final p in store.products)
         card('${p.nama} — ${store.statusGerak(p)}',
-            'stok ${qtyFmt(p.stok)} • ${rp(p.stok * p.hpp)}${store.perluReorder(p) ? ' • REORDER' : ''}'),
+            'stok ${qtyFmt(p.stok)} • modal ${rp(p.stok * p.hpp)} • ${store.slowfastInfo(p)}${store.perluReorder(p) ? ' • REORDER' : ''}'),
       judul('Rendemen WO'),
       for (final w in store.wos)
         card('${w.produk} (${w.status})',
