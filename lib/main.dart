@@ -3,6 +3,7 @@ import 'dart:math';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:sqflite/sqflite.dart';
 
 void main() => runApp(const MiniErpApp());
 
@@ -29,7 +30,8 @@ double _d(dynamic v, [double def = 0]) =>
     v == null ? def : (v as num).toDouble();
 
 class Product {
-  String sku, nama, satuan, kategori, supplierUtama;
+  String sku, nama, satuan, kategori, supplierUtama, gudang, satuanBesar;
+  double isiSatuan;
   double stok, hpp, hargaJual, minStock, safetyStock;
   int leadTime;
   bool aktif;
@@ -42,19 +44,25 @@ class Product {
       this.minStock = 0,
       this.safetyStock = 0,
       this.leadTime = 0,
-      this.aktif = true});
+      this.aktif = true,
+      this.gudang = 'Utama',
+      this.satuanBesar = '',
+      this.isiSatuan = 1});
   Map<String, dynamic> toJson() => {
         'sku': sku, 'nama': nama, 'satuan': satuan, 'stok': stok, 'hpp': hpp,
         'kategori': kategori, 'supplier': supplierUtama,
         'hargaJual': hargaJual, 'minStock': minStock,
         'safetyStock': safetyStock, 'leadTime': leadTime, 'aktif': aktif,
+        'gudang': gudang, 'satuanBesar': satuanBesar, 'isiSatuan': isiSatuan,
       };
   factory Product.fromJson(Map j) => Product(j['sku'], j['nama'], j['satuan'],
       stok: _d(j['stok']), hpp: _d(j['hpp']),
       kategori: j['kategori'] ?? '', supplierUtama: j['supplier'] ?? '',
       hargaJual: _d(j['hargaJual']), minStock: _d(j['minStock']),
       safetyStock: _d(j['safetyStock']),
-      leadTime: (j['leadTime'] ?? 0) as int, aktif: j['aktif'] ?? true);
+      leadTime: (j['leadTime'] ?? 0) as int, aktif: j['aktif'] ?? true,
+      gudang: j['gudang'] ?? 'Utama', satuanBesar: j['satuanBesar'] ?? '',
+      isiSatuan: _d(j['isiSatuan'], 1));
   void masuk(double qty, double biayaSatuan) {
     final nilaiLama = stok * hpp;
     stok += qty;
@@ -225,6 +233,9 @@ class Store extends ChangeNotifier {
   List<Map<String, dynamic>> pembayaran = [];
   Set<String> imporIds = {};
   double fastHari = 30, slowHari = 90;
+  List<Map<String, dynamic>> dokumen = [];
+  List<String> kunciPeriode = [];
+  List<Map<String, dynamic>> snapshotTutup = [];
 
   // ID standar Bab 4.3: PREFIX-YYYYMM-0001, unik, tidak ikut nomor baris
   String nextId(String prefix) {
@@ -265,6 +276,8 @@ class Store extends ChangeNotifier {
         'imporIds': imporIds.toList(),
         'fastHari': fastHari, 'slowHari': slowHari,
         'toleransiYield': toleransiYield,
+        'dokumen': dokumen, 'kunciPeriode': kunciPeriode,
+        'snapshotTutup': snapshotTutup,
       };
   void muatJson(Map j) {
     // Urai semua ke daftar sementara dulu; data asli hanya diganti
@@ -294,6 +307,12 @@ class Store extends ChangeNotifier {
     final fastBaru = _d(j['fastHari'], 30);
     final slowBaru = _d(j['slowHari'], 90);
     final toleransiBaru = _d(j['toleransiYield'], 2);
+    final dokumenBaru =
+        ((j['dokumen'] ?? []) as List).cast<Map<String, dynamic>>();
+    final kunciBaru =
+        ((j['kunciPeriode'] ?? []) as List).map((e) => e.toString()).toList();
+    final snapshotBaru =
+        ((j['snapshotTutup'] ?? []) as List).cast<Map<String, dynamic>>();
     products = productsBaru;
     logs = logsBaru;
     wos = wosBaru;
@@ -308,18 +327,50 @@ class Store extends ChangeNotifier {
     fastHari = fastBaru;
     slowHari = slowBaru;
     toleransiYield = toleransiBaru;
+    dokumen = dokumenBaru;
+    kunciPeriode = kunciBaru;
+    snapshotTutup = snapshotBaru;
   }
 
+  // Database berversi (SQLite skema 1); data lama SharedPreferences
+  // dimigrasi sekali, lalu SQLite yang jadi sumber utama.
+  Future<Database> _db() => openDatabase('mini_erp.db', version: 1,
+      onCreate: (db, v) =>
+          db.execute('CREATE TABLE kv(k TEXT PRIMARY KEY, v TEXT)'));
+
   Future<void> load() async {
-    final p = await SharedPreferences.getInstance();
-    final s = p.getString('mini_erp_v1');
-    if (s != null) muatJson(jsonDecode(s));
+    try {
+      final db = await _db();
+      final rows =
+          await db.query('kv', where: 'k = ?', whereArgs: ['data']);
+      if (rows.isNotEmpty) {
+        muatJson(jsonDecode(rows.first['v'] as String));
+      } else {
+        final p = await SharedPreferences.getInstance();
+        final lama = p.getString('mini_erp_v1');
+        if (lama != null) {
+          muatJson(jsonDecode(lama));
+          await save();
+        }
+      }
+    } catch (_) {
+      final p = await SharedPreferences.getInstance();
+      final lama = p.getString('mini_erp_v1');
+      if (lama != null) muatJson(jsonDecode(lama));
+    }
     notifyListeners();
   }
 
   Future<void> save() async {
-    final p = await SharedPreferences.getInstance();
-    await p.setString('mini_erp_v1', jsonEncode(dataJson()));
+    final teks = jsonEncode(dataJson());
+    try {
+      final db = await _db();
+      await db.insert('kv', {'k': 'data', 'v': teks},
+          conflictAlgorithm: ConflictAlgorithm.replace);
+    } catch (_) {
+      final p = await SharedPreferences.getInstance();
+      await p.setString('mini_erp_v1', teks);
+    }
     notifyListeners();
   }
 
@@ -527,9 +578,16 @@ class Store extends ChangeNotifier {
     return null;
   }
 
+  bool get periodeTerkunci {
+    final n = DateTime.now();
+    return kunciPeriode
+        .contains('${n.year}-${n.month.toString().padLeft(2, '0')}');
+  }
+
   String? beliToko(Product p, String supplier, double qty, double harga,
       double diskon, double angkut, double biayaLain, bool kredit,
       double tempoHari) {
+    if (periodeTerkunci) return 'Periode bulan ini sudah ditutup';
     if (qty <= 0 || harga < 0) return 'Qty/harga tidak valid (VAL-004)';
     final total = qty * harga - diskon + angkut + biayaLain;
     if (total < 0) return 'Diskon melebihi nilai pembelian';
@@ -548,6 +606,7 @@ class Store extends ChangeNotifier {
 
   String? jualToko(Product p, String customer, double qty, double harga,
       double diskon, bool kredit, double tempoHari) {
+    if (periodeTerkunci) return 'Periode bulan ini sudah ditutup';
     if (!p.aktif) return 'SKU nonaktif';
     if (qty <= 0) return 'Qty tidak valid (VAL-004)';
     if (qty > p.stok) {
@@ -828,13 +887,13 @@ class Store extends ChangeNotifier {
           (totalQty[b[0] as String] ?? 0) + (b[1] as double);
     }
     for (final b in baris) {
-      final p = products.where((e) => e.sku == b[0]).firstOrNull;
-      if (p == null) return 'SKU ${b[0]} tidak ditemukan';
+      final p = barangDariNama(b[0].toString());
+      if (p == null) return 'Barang ${b[0]} tidak ditemukan';
       if ((b[1] as double) <= 0) return 'Qty ${b[0]} tidak valid';
       if (!beli && totalQty[b[0]]! > p.stok) {
         return 'Stok ${p.nama} tidak cukup (${qtyFmt(p.stok)}), nota ditolak utuh';
       }
-      if (!beli && p.hpp > 0 && (b[2] as double) < p.hpp * 1.10) {
+      if (!beli && p.hpp > 0 && (b[2] as double) > 0 && (b[2] as double) < p.hpp * 1.10) {
         return 'Harga ${p.nama} di bawah BEP ${rp(p.hpp * 1.10)}, nota ditolak utuh';
       }
     }
@@ -854,7 +913,8 @@ class Store extends ChangeNotifier {
       }
     }
     for (final b in baris) {
-      final p = products.firstWhere((e) => e.sku == b[0]);
+      final p = barangDariNama(b[0].toString())!;
+      if (!beli && (b[2] as double) == 0) b[2] = hargaLevel(p, pihakNama);
       final e = beli
           ? beliToko(p, pihakNama, b[1] as double, b[2] as double, 0, 0, 0,
               kredit, tempoHari)
@@ -949,6 +1009,255 @@ class Store extends ChangeNotifier {
       hutangList
           .where((e) => e.unit == 'TB')
           .fold<double>(0, (a, e) => a + e.sisa);
+
+
+  // Akuntansi: jurnal otomatis dari transaksi toko, selalu seimbang
+  List<Map<String, dynamic>> jurnalToko() {
+    final j = <Map<String, dynamic>>[];
+    void baris(Transaksi t, String akun, double debit, double kredit) {
+      if (debit == 0 && kredit == 0) return;
+      j.add({'id': t.id, 'tanggal': t.tanggal, 'akun': akun,
+          'debit': debit, 'kredit': kredit, 'ket': t.keterangan});
+    }
+
+    for (final t in aktif.where((e) => e.unit == 'TB')) {
+      switch (t.tipe) {
+        case 'BELI_TOKO':
+          baris(t, 'Persediaan', t.nilai, 0);
+          baris(t, 'Kas', 0, t.dibayar);
+          baris(t, 'Hutang Dagang', 0, t.sisa);
+        case 'JUAL_TOKO':
+          baris(t, 'Kas', t.dibayar, 0);
+          baris(t, 'Piutang Dagang', t.sisa, 0);
+          baris(t, 'Penjualan', 0, t.nilai);
+          baris(t, 'HPP', t.hpp, 0);
+          baris(t, 'Persediaan', 0, t.hpp);
+        case 'RETUR_JUAL_TOKO':
+          baris(t, 'Penjualan', t.nilai, 0);
+          baris(t, 'Kas', 0, t.dibayar);
+          baris(t, 'Persediaan', t.hpp, 0);
+          baris(t, 'HPP', 0, t.hpp);
+        case 'RETUR_BELI_TOKO':
+          baris(t, 'Kas', t.dibayar, 0);
+          baris(t, 'Persediaan', 0, t.nilai);
+        case 'BIAYA_TB':
+          baris(t, 'Biaya Operasional', t.nilai, 0);
+          baris(t, 'Kas', 0, t.nilai);
+        case 'KAS_MASUK':
+          baris(t, 'Kas', t.nilai, 0);
+          baris(t, 'Pendapatan Lain', 0, t.nilai);
+        case 'KAS_KELUAR':
+          baris(t, 'Biaya Operasional', t.nilai, 0);
+          baris(t, 'Kas', 0, t.nilai);
+      }
+    }
+    // Pembayaran cicilan: kas lawan piutang/hutang
+    for (final p in pembayaran.where((e) => e['unit'] == 'TB')) {
+      final nilai = _d(p['nilai']);
+      final t = trx.where((e) => e.id == p['trxId']).firstOrNull;
+      if (t == null) continue;
+      if (t.tipe == 'JUAL_TOKO') {
+        j.add({'id': p['id'], 'tanggal': t.tanggal, 'akun': 'Kas',
+            'debit': nilai, 'kredit': 0.0, 'ket': 'Terima piutang ${p['pihak']}'});
+        j.add({'id': p['id'], 'tanggal': t.tanggal, 'akun': 'Piutang Dagang',
+            'debit': 0.0, 'kredit': nilai, 'ket': 'Terima piutang ${p['pihak']}'});
+      } else if (t.tipe == 'BELI_TOKO') {
+        j.add({'id': p['id'], 'tanggal': t.tanggal, 'akun': 'Hutang Dagang',
+            'debit': nilai, 'kredit': 0.0, 'ket': 'Bayar hutang ${p['pihak']}'});
+        j.add({'id': p['id'], 'tanggal': t.tanggal, 'akun': 'Kas',
+            'debit': 0.0, 'kredit': nilai, 'ket': 'Bayar hutang ${p['pihak']}'});
+      }
+    }
+    return j;
+  }
+
+  Map<String, double> bukuBesarToko() {
+    final m = <String, double>{};
+    for (final b in jurnalToko()) {
+      m[b['akun'] as String] = (m[b['akun'] as String] ?? 0) +
+          (b['debit'] as double) - (b['kredit'] as double);
+    }
+    return m;
+  }
+
+  Map<String, double> neracaToko() {
+    final piutangToko = piutangList
+        .where((e) => e.unit == 'TB')
+        .fold<double>(0, (a, e) => a + e.sisa);
+    final hutangToko = hutangList
+        .where((e) => e.unit == 'TB')
+        .fold<double>(0, (a, e) => a + e.sisa);
+    final aset = kas + piutangToko + nilaiStokToko;
+    return {
+      'kas': kas, 'piutang': piutangToko, 'persediaan': nilaiStokToko,
+      'aset': aset, 'hutang': hutangToko, 'modalLaba': aset - hutangToko,
+    };
+  }
+
+  // Level harga customer: Normal 0%, TB LEVEL 2 -2%, 1 -4%, TOP -6%
+  double hargaLevel(Product p, String customer) {
+    final m = pihak.where((e) => e['nama'] == customer).firstOrNull;
+    final level = (m?['level'] ?? 'Normal').toString();
+    final potong = switch (level) {
+      'TB TOP LEVEL' => 0.06,
+      'TB LEVEL 1' => 0.04,
+      'TB LEVEL 2' => 0.02,
+      _ => 0.0,
+    };
+    return p.hargaJual * (1 - potong);
+  }
+
+  String? buatDokumen(String jenis, String pihakNama,
+      List<List<dynamic>> baris) {
+    if (baris.isEmpty) return 'Dokumen kosong';
+    dokumen.add({
+      'id': nextId(jenis), 'jenis': jenis, 'pihak': pihakNama,
+      'baris': baris.map((b) => '${b[0]}|${b[1]}|${b[2]}').toList(),
+      'status': 'TERBUKA', 'tanggal': DateTime.now().toIso8601String(),
+    });
+    save();
+    return null;
+  }
+
+  String? postingDokumen(Map<String, dynamic> d, bool kredit, double tempo) {
+    if (d['status'] != 'TERBUKA') return 'Dokumen sudah ${d['status']}';
+    final baris = (d['baris'] as List).map((e) {
+      final x = e.toString().split('|');
+      return <dynamic>[x[0], dval(x[1]), dval(x[2])];
+    }).toList();
+    final e = notaToko(d['jenis'] == 'PO', d['pihak'] as String, baris,
+        kredit, tempo);
+    if (e != null) return e;
+    d['status'] = 'SELESAI';
+    save();
+    return null;
+  }
+
+  String? tutupPeriodeBulanIni() {
+    final n = DateTime.now();
+    final kunci = '${n.year}-${n.month.toString().padLeft(2, '0')}';
+    if (kunciPeriode.contains(kunci)) return 'Periode $kunci sudah ditutup';
+    final neraca = neracaToko();
+    snapshotTutup.add({'periode': kunci, ...neraca});
+    kunciPeriode.add(kunci);
+    catatAudit('TUTUP_PERIODE', kunci, 'Snapshot neraca tersimpan');
+    save();
+    return null;
+  }
+
+  String? transferGudang(Product p, String gudangTujuan, double qty) {
+    if (gudangTujuan.trim().toLowerCase() == p.gudang.toLowerCase()) {
+      return 'Gudang tujuan sama dengan asal';
+    }
+    if (qty <= 0 || qty > p.stok) return 'Qty transfer tidak valid';
+    final dari = p.gudang;
+    p.gudang = gudangTujuan;
+    _catat(
+        Transaksi('TRANSFER_GUDANG', p.sku, '$dari -> $gudangTujuan',
+            qty * p.hpp,
+            qty: qty, unit: 'TB',
+            keterangan: 'Transfer ${p.nama} $dari -> $gudangTujuan'),
+        'MOV');
+    save();
+    return null;
+  }
+
+
+  // Auto index + auto search/filter/suggestion: indeks token nama barang
+  Map<String, List<Product>> get indeksNama {
+    final m = <String, List<Product>>{};
+    for (final p in products) {
+      for (final token in p.nama.toLowerCase().split(RegExp(r'[^a-z0-9]+'))) {
+        if (token.isEmpty) continue;
+        (m[token] ??= []).add(p);
+      }
+    }
+    return m;
+  }
+
+  List<Product> cariBarang(String q) {
+    final kata = q.trim().toLowerCase();
+    if (kata.isEmpty) return products;
+    final skor = <Product, int>{};
+    for (final p in products) {
+      final nama = p.nama.toLowerCase();
+      var nilai = 0;
+      if (nama.startsWith(kata)) nilai += 100;
+      if (nama.split(' ').any((t) => t.startsWith(kata))) nilai += 50;
+      if (nama.contains(kata)) nilai += 10;
+      if (p.kategori.toLowerCase().contains(kata)) nilai += 5;
+      if (nilai > 0) skor[p] = nilai;
+    }
+    final hasil = skor.keys.toList()
+      ..sort((a, b) => skor[b]!.compareTo(skor[a]!));
+    return hasil;
+  }
+
+  List<String> saranNama(String q) =>
+      cariBarang(q).take(5).map((e) => e.nama).toList();
+
+  Product? barangDariNama(String nama) {
+    final cocok = products.where((e) =>
+        e.nama.toLowerCase() == nama.trim().toLowerCase() ||
+        e.sku.toLowerCase() == nama.trim().toLowerCase());
+    if (cocok.isNotEmpty) return cocok.first;
+    final hasil = cariBarang(nama);
+    return hasil.isEmpty ? null : hasil.first;
+  }
+
+  // Kuantor: daftar peringatan otomatis
+  List<String> peringatan() {
+    final w = <String>[];
+    for (final p in products.where((e) => e.aktif)) {
+      if (p.stok <= 0) {
+        w.add('Stok habis: ${p.nama}');
+      }
+      else if (p.minStock > 0 && p.stok <= p.minStock) {
+        w.add('Reorder: ${p.nama} sisa ${qtyFmt(p.stok)} ${p.satuan}');
+      }
+    }
+    final batas = DateTime.now().add(const Duration(days: 7));
+    for (final t in piutangList) {
+      if (t.jatuhTempo != null && t.jatuhTempo!.isBefore(batas)) {
+        w.add('Tagih ${t.pihak}: ${rp(t.sisa)} jatuh tempo '
+            '${t.jatuhTempo!.day}/${t.jatuhTempo!.month}');
+      }
+    }
+    for (final t in hutangList) {
+      if (t.jatuhTempo != null && t.jatuhTempo!.isBefore(batas)) {
+        w.add('Bayar ${t.pihak}: ${rp(t.sisa)} jatuh tempo '
+            '${t.jatuhTempo!.day}/${t.jatuhTempo!.month}');
+      }
+    }
+    for (final o in outputs.where((e) => e.qc != 'PASS' && e.sisaQty > 0)) {
+      w.add('Output ${o.id} QC ${o.qc}: tidak boleh dijual');
+    }
+    return w;
+  }
+
+  // Relasi transitif: output -> WO -> log asal -> supplier
+  String genealogyOutput(OutputKayu o) {
+    final wo = wos.where((e) => e.id == o.woId).firstOrNull;
+    if (wo == null) return '${o.id} (tanpa WO)';
+    final logIds = wo.sumberLog;
+    final supplier = logs
+        .where((e) => logIds.contains(e.id))
+        .map((e) => e.supplier)
+        .toSet()
+        .join(', ');
+    return '${o.id} <- ${wo.id} <- log ${logIds.join(', ')}'
+        '${supplier.isEmpty ? '' : ' <- $supplier'}';
+  }
+
+  List<String> aturanValidasi() => const [
+        'Jual sah ⇔ stok cukup ∧ harga ≥ BEP (HPP×110%) ∧ limit kredit aman',
+        'Nota sah ⇔ semua baris sah ∧ total qty per barang ≤ stok',
+        'Output kayu boleh jual ⇔ QC = PASS',
+        'Transaksi sah ⇔ periode bulan ini belum ditutup',
+        'Transfer sah ⇔ gudang tujuan ≠ gudang asal ∧ qty ≤ stok',
+        'PO/SO posting ⇔ status TERBUKA',
+        'Restore sah ⇔ file aplikasi ini ∧ format dikenal ∧ lengkap',
+      ];
 
   Map<String, double> agregat(String tipe, String Function(Transaksi) kunci,
       [double Function(Transaksi)? nilai]) {
@@ -1202,6 +1511,60 @@ class _HomeState extends State<Home> {
                 color: Colors.white,
                 fontSize: 18,
                 fontWeight: FontWeight.bold)),
+
+        const SizedBox(height: 8),
+        panelDash(
+            'Modal, Untung Rugi & Margin Toko',
+            Builder(builder: (context) {
+              final n = DateTime.now();
+              final hari = DateTime(n.year, n.month, n.day);
+              final rows = <(String, Map<String, double>, Map<String, double>)>[
+                ('Hari Ini vs Kemarin',
+                    store.ringkasPeriode(hari, hari.add(const Duration(days: 1))),
+                    store.ringkasPeriode(hari.subtract(const Duration(days: 1)), hari)),
+                ('Bulan Ini vs Bulan Lalu',
+                    store.ringkasPeriode(DateTime(n.year, n.month, 1),
+                        DateTime(n.year, n.month + 1, 1)),
+                    store.ringkasPeriode(DateTime(n.year, n.month - 1, 1),
+                        DateTime(n.year, n.month, 1))),
+                ('Tahun Ini vs Tahun Lalu',
+                    store.ringkasPeriode(
+                        DateTime(n.year, 1, 1), DateTime(n.year + 1, 1, 1)),
+                    store.ringkasPeriode(
+                        DateTime(n.year - 1, 1, 1), DateTime(n.year, 1, 1))),
+              ];
+              String baris(String label, Map<String, double> a,
+                  Map<String, double> b) {
+                final d = b['labaKotor'] == 0
+                    ? 0.0
+                    : (a['labaKotor']! - b['labaKotor']!) /
+                        b['labaKotor']!.abs() * 100;
+                return '$label\nomset ${rp(a['omset']!)} • modal/HPP ${rp(a['hpp']!)} • '
+                    'laba ${rp(a['labaKotor']!)} • margin ${a['margin']!.toStringAsFixed(1)}% • '
+                    'laba operasi ${rp(a['labaOperasi']!)} • vs lalu ${d >= 0 ? '+' : ''}${d.toStringAsFixed(1)}%';
+              }
+
+              return Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('Modal kerja ${rp(store.modalKerjaToko)}',
+                        style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 14,
+                            fontWeight: FontWeight.bold)),
+                    const SizedBox(height: 6),
+                    for (final r in rows)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 8),
+                        child: Text(baris(r.$1, r.$2, r.$3),
+                            style: const TextStyle(
+                                color: _redup, fontSize: 11, height: 1.35)),
+                      ),
+                    const Text(
+                        'Versus antar tanggal bebas ada di tab Laporan',
+                        style: TextStyle(color: _biru, fontSize: 11)),
+                  ]);
+            })),
         const SizedBox(height: 8),
         Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
           Expanded(
@@ -1305,7 +1668,7 @@ class _HomeState extends State<Home> {
               angkaDash('Laba Kotor Toko', rp(store.labaToko)),
               angkaDash('Transaksi Penjualan', '$invToko'),
               angkaDash('Nilai Stok Toko', rp(store.nilaiStokToko)),
-              angkaDash('SKU Habis',
+              angkaDash('Barang Habis',
                   '${store.products.where((e) => e.aktif && e.stok <= 0).length}'),
               angkaDash('Perlu Reorder',
                   '${store.products.where(store.perluReorder).length}'),
@@ -1455,8 +1818,7 @@ class _HomeState extends State<Home> {
   }
 
   Future<void> pintuSku(String aksi) async {
-    final p = await pilih<Product>('Pilih Barang', store.products,
-        (e) => '${e.nama} (${e.sku}) stok ${qtyFmt(e.stok)}');
+    final p = await pilihBarangAutocomplete('Pilih Barang');
     if (p == null) return;
     if (aksi == 'beli') await formBeli(p);
     if (aksi == 'jual') await formJual(p);
@@ -1598,11 +1960,18 @@ class _HomeState extends State<Home> {
     if (aksi.startsWith('+')) {
       final v = await form('Tambah Pihak', [
         'Nama', 'Jenis (Customer/Supplier/Sales)', 'Termin (hari)',
-        'Limit Kredit', 'Telepon'
+        'Limit Kredit', 'Telepon',
+        'Level Harga (Normal/TB LEVEL 2/TB LEVEL 1/TB TOP LEVEL)'
       ]);
       if (v != null) {
-        msg(store.tambahPihak(v[0], v[1].trim().isEmpty ? 'Customer' : v[1].trim(),
-            unit, dval(v[2]), dval(v[3]), v[4]));
+        final e = store.tambahPihak(
+            v[0], v[1].trim().isEmpty ? 'Customer' : v[1].trim(), unit,
+            dval(v[2]), dval(v[3]), v[4]);
+        if (e == null && v.length > 5 && v[5].trim().isNotEmpty) {
+          store.pihak.last['level'] = v[5].trim();
+          store.save();
+        }
+        msg(e);
       }
     } else {
       final nama = aksi.split(': ').last;
@@ -1637,7 +2006,7 @@ class _HomeState extends State<Home> {
   Future<void> formNota(bool beli) async {
     final v = await form(beli ? 'Nota Pembelian' : 'Nota Penjualan', [
       beli ? 'Supplier' : 'Customer',
-      'Baris 1: SKU|Qty|Harga', 'Baris 2 (boleh kosong)',
+      'Baris 1: Nama Barang|Qty|Harga', 'Baris 2 (boleh kosong)',
       'Baris 3 (boleh kosong)', 'Baris 4 (boleh kosong)',
       'Kredit? (y/n)', 'Tempo (hari)'
     ]);
@@ -1662,18 +2031,115 @@ class _HomeState extends State<Home> {
         '${galat.isEmpty ? '' : ' • $galat'}');
   }
 
+
+  Future<void> formDokumen(String jenis) async {
+    final terbuka = store.dokumen
+        .where((e) => e['jenis'] == jenis && e['status'] == 'TERBUKA')
+        .toList();
+    final aksi = await pilih<String>(
+        jenis == 'PO' ? 'Purchase Order' : 'Sales Order',
+        [
+          '+ Buat $jenis Baru',
+          ...terbuka.map((e) => 'Posting ${e['id']} • ${e['pihak']}')
+        ],
+        (e) => e);
+    if (aksi == null) return;
+    if (aksi.startsWith('+')) {
+      final v = await form('Buat $jenis', [
+        jenis == 'PO' ? 'Supplier' : 'Customer',
+        'Baris 1: Nama|Qty|Harga (0=harga level)',
+        'Baris 2 (boleh kosong)', 'Baris 3 (boleh kosong)'
+      ]);
+      if (v == null) return;
+      final baris = <List<dynamic>>[];
+      for (final line in v.sublist(1)) {
+        if (line.trim().isEmpty) continue;
+        final x = line.split('|');
+        if (x.length < 3) return msg('Format baris salah: $line');
+        baris.add([x[0].trim(), dval(x[1]), dval(x[2])]);
+      }
+      msg(store.buatDokumen(jenis, v[0], baris));
+    } else {
+      final id = aksi.split(' ')[1];
+      final d = store.dokumen.firstWhere((e) => e['id'] == id);
+      final v = await form('Posting $id', ['Kredit? (y/n)', 'Tempo (hari)'],
+          ['n', '30']);
+      if (v != null) {
+        msg(store.postingDokumen(d, kredit(v[0]), dval(v[1])) ??
+            '$id selesai diposting');
+      }
+    }
+  }
+
+  Future<void> formTransferGudang() async {
+    final p = await pilih<Product>('Pilih Barang', store.products,
+        (e) => '${e.nama} • gudang ${e.gudang} • stok ${qtyFmt(e.stok)}');
+    if (p == null) return;
+    final v = await form('Transfer Gudang ${p.nama}', [
+      'Gudang Tujuan', 'Qty',
+      'Satuan Besar (mis. dus, boleh kosong)', 'Isi per Satuan Besar'
+    ], ['', '', p.satuanBesar, '${p.isiSatuan}']);
+    if (v == null) return;
+    if (v[2].trim().isNotEmpty) {
+      p.satuanBesar = v[2].trim();
+      p.isiSatuan = dval(v[3]) <= 0 ? 1 : dval(v[3]);
+    }
+    msg(store.transferGudang(p, v[0].trim(), dval(v[1])));
+  }
+
+
+  Future<Product?> pilihBarangAutocomplete(String judul) {
+    var hasil = store.cariBarang('');
+    return showDialog<Product>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlg) => AlertDialog(
+          title: Text(judul),
+          content: SizedBox(
+            width: 320,
+            child: Column(mainAxisSize: MainAxisSize.min, children: [
+              TextField(
+                autofocus: true,
+                decoration: const InputDecoration(
+                    labelText: 'Ketik nama barang',
+                    prefixIcon: Icon(Icons.search)),
+                onChanged: (q) =>
+                    setDlg(() => hasil = store.cariBarang(q)),
+              ),
+              const SizedBox(height: 8),
+              Flexible(
+                child: ListView.builder(
+                  shrinkWrap: true,
+                  itemCount: hasil.length > 8 ? 8 : hasil.length,
+                  itemBuilder: (_, i) => ListTile(
+                    dense: true,
+                    title: Text(hasil[i].nama),
+                    subtitle: Text(
+                        'stok ${qtyFmt(hasil[i].stok)} ${hasil[i].satuan} • ${rp(hasil[i].hargaJual)}'),
+                    onTap: () => Navigator.pop(ctx, hasil[i]),
+                  ),
+                ),
+              ),
+            ]),
+          ),
+        ),
+      ),
+    );
+  }
+
   Future<void> formSkuBaru() async {
-    final v = await form('Tambah SKU Toko', [
-      'SKU', 'Nama Barang', 'Satuan', 'Kategori', 'Harga Jual',
+    final v = await form('Tambah Barang Toko', [
+      'Nama Barang', 'Satuan', 'Kategori', 'Harga Jual',
       'Stok Minimum', 'Safety Stock', 'Lead Time (hari)'
     ]);
     if (v == null) return;
-    msg(store.tambahSku(Product(v[0].trim(), v[1], v[2],
-        kategori: v[3],
-        hargaJual: dval(v[4]),
-        minStock: dval(v[5]),
-        safetyStock: dval(v[6]),
-        leadTime: dval(v[7]).round())));
+    final idBaru = 'BRG-${store.products.length + 1}';
+    msg(store.tambahSku(Product(idBaru, v[0], v[1],
+        kategori: v[2],
+        hargaJual: dval(v[3]),
+        minStock: dval(v[4]),
+        safetyStock: dval(v[5]),
+        leadTime: dval(v[6]).round())));
   }
 
   Future<void> formLogBaru() async {
@@ -1794,18 +2260,13 @@ class _HomeState extends State<Home> {
   }
 
   Widget toko() {
-    final daftar = store.products
-        .where((p) =>
-            '${p.nama} ${p.sku} ${p.kategori}'
-                .toLowerCase()
-                .contains(cariToko.toLowerCase()))
-        .toList();
+    final daftar = store.cariBarang(cariToko);
     return ListView(padding: const EdgeInsets.all(12), children: [
       const Text('Gudang Toko — Moving Average',
           style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
       const SizedBox(height: 8),
       gridKotak([
-        kotak(Icons.inventory_2, 'SKU Baru', formSkuBaru),
+        kotak(Icons.inventory_2, 'Barang Baru', formSkuBaru),
         kotak(Icons.shopping_cart, 'Beli', () => pintuSku('beli')),
         kotak(Icons.point_of_sale, 'Jual', () => pintuSku('jual')),
         kotak(Icons.assignment_return, 'Retur', () => pintuSku('retur')),
@@ -1829,6 +2290,12 @@ class _HomeState extends State<Home> {
         kotak(Icons.receipt_long, 'Nota Jual', () => formNota(false)),
         kotak(Icons.contacts, 'Master Pihak', () => formMasterPihak('TB')),
         kotak(Icons.upload_file, 'Impor iPOS', formImpor),
+        kotak(Icons.shopping_bag, 'PO Beli', () => formDokumen('PO')),
+        kotak(Icons.sell, 'SO Jual', () => formDokumen('SO')),
+        kotak(Icons.warehouse, 'Gudang', formTransferGudang),
+        kotak(Icons.lock_clock, 'Tutup Periode', () async {
+          msg(store.tutupPeriodeBulanIni() ?? 'Periode bulan ini ditutup');
+        }),
       ]),
       const SizedBox(height: 8),
       cari('Cari barang / SKU / kategori',
@@ -2341,6 +2808,33 @@ class _HomeState extends State<Home> {
       for (final p in store.pembayaran.reversed.take(15))
         card('${p['pihak']} • ${p['metode']}',
             '${p['id']} • ${rp(_d(p['nilai']))} • ${p['tanggal'].toString().substring(0, 10)}'),
+
+      judul('Akuntansi Toko — Neraca'),
+      card('Aset: Kas + Piutang + Persediaan',
+          '${rp(store.neracaToko()['kas']!)} + ${rp(store.neracaToko()['piutang']!)} + ${rp(store.neracaToko()['persediaan']!)} = ${rp(store.neracaToko()['aset']!)}'),
+      card('Kewajiban + Modal/Laba',
+          'hutang ${rp(store.neracaToko()['hutang']!)} + modal/laba ${rp(store.neracaToko()['modalLaba']!)} = ${rp(store.neracaToko()['aset']!)}'),
+      judul('Buku Besar Toko'),
+      for (final e in store.bukuBesarToko().entries)
+        card(e.key, e.value >= 0 ? 'Debit ${rp(e.value)}' : 'Kredit ${rp(-e.value)}'),
+      judul('Jurnal Terakhir'),
+      for (final b in store.jurnalToko().reversed.take(15))
+        card('${b['akun']} • ${b['ket']}',
+            (b['debit'] as double) > 0
+                ? 'Debit ${rp(b['debit'] as double)}'
+                : 'Kredit ${rp(b['kredit'] as double)}'),
+      if (store.snapshotTutup.isNotEmpty) judul('Snapshot Tutup Periode'),
+      for (final sn in store.snapshotTutup)
+        card('Periode ${sn['periode']}',
+            'aset ${rp(_d(sn['aset']))} • hutang ${rp(_d(sn['hutang']))} • modal/laba ${rp(_d(sn['modalLaba']))}'),
+
+      if (store.peringatan().isNotEmpty) judul('Peringatan Otomatis'),
+      for (final w in store.peringatan()) card(w, ''),
+      judul('Aturan Validasi'),
+      for (final a in store.aturanValidasi()) card(a, ''),
+      if (store.outputs.isNotEmpty) judul('Genealogy Kayu'),
+      for (final o in store.outputs)
+        card(store.genealogyOutput(o), 'sisa ${qtyFmt(o.sisaQty)} • QC ${o.qc}'),
       judul('Audit Terakhir'),
       for (final a in store.audit.reversed.take(10))
         card('${a['aksi']} • ${a['record']}', '${a['alasan']}'),

@@ -183,4 +183,51 @@ void main() {
     // Modal kerja: stok 90x50rb + piutang 0 - hutang 5jt
     expect(s.modalKerjaToko, 4500000 - 5000000);
   });
+  test('ERP: jurnal seimbang, PO, level harga, tutup periode', () {
+    final s = Store();
+    s.tambahSku(Product('SMN', 'Semen', 'sak', hargaJual: 62500));
+    s.tambahPihak('Pak Budi', 'Customer', 'TB', 14, 0, '');
+    s.pihak.last['level'] = 'TB LEVEL 1';
+    expect(s.hargaLevel(s.products[0], 'Pak Budi'), 60000);
+    // PO dibuat, belum bergerak; posting baru stok naik + hutang
+    expect(s.buatDokumen('PO', 'PT Sumber', [['SMN', 100.0, 50000.0]]), isNull);
+    expect(s.products[0].stok, 0);
+    expect(s.postingDokumen(s.dokumen.single, true, 30), isNull);
+    expect(s.products[0].stok, 100);
+    expect(s.hutang, 5000000);
+    // SO harga 0 = harga level 60.000, kredit
+    expect(s.buatDokumen('SO', 'Pak Budi', [['SMN', 10.0, 0.0]]), isNull);
+    expect(s.postingDokumen(s.dokumen.last, true, 14), isNull);
+    expect(s.piutang, 600000);
+    // Jurnal selalu seimbang
+    final j = s.jurnalToko();
+    final debit = j.fold<double>(0, (a, e) => a + (e['debit'] as double));
+    final kredit = j.fold<double>(0, (a, e) => a + (e['kredit'] as double));
+    expect(debit, kredit);
+    // Neraca: aset = hutang + modal/laba
+    final n = s.neracaToko();
+    expect(n['aset'], n['hutang']! + n['modalLaba']!);
+    // Tutup periode mengunci transaksi bulan ini
+    expect(s.tutupPeriodeBulanIni(), isNull);
+    expect(s.snapshotTutup.length, 1);
+    expect(s.jualToko(s.products[0], 'Budi', 1, 60000, 0, false, 0), isNotNull);
+  });
+  test('Auto search, peringatan, genealogy, tanpa SKU', () {
+    final s = Store();
+    s.tambahSku(Product('BRG-1', 'Semen Portland', 'sak', hargaJual: 60000));
+    s.tambahSku(Product('BRG-2', 'Pasir Beton', 'm3', hargaJual: 200000));
+    s.tambahSku(Product('BRG-3', 'Besi Beton 10', 'btg', hargaJual: 90000));
+    expect(s.cariBarang('bet').map((e) => e.nama),
+        containsAll(['Pasir Beton', 'Besi Beton 10']));
+    expect(s.cariBarang('sem').first.nama, 'Semen Portland');
+    expect(s.saranNama('be').length, greaterThanOrEqualTo(2));
+    expect(s.barangDariNama('pasir beton')!.nama, 'Pasir Beton');
+    expect(s.peringatan().any((e) => e.contains('Stok habis')), isTrue);
+    expect(s.aturanValidasi().length, greaterThan(5));
+    // Nota pakai nama, bukan nomor SKU
+    s.beliToko(s.products[0], 'PT Sumber', 10, 50000, 0, 0, 0, false, 0);
+    expect(s.notaToko(false, 'Budi', [['Semen Portland', 2.0, 60000.0]],
+        false, 0), isNull);
+    expect(s.products[0].stok, 8);
+  });
 }

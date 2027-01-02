@@ -10,6 +10,7 @@ void main() {
     await tester.pump();
 
     expect(find.text('Dashboard Eksekutif'), findsOneWidget);
-    expect(find.text('Omset Toko'), findsOneWidget);
+    expect(find.text('Modal, Untung Rugi & Margin Toko'), findsOneWidget);
+    expect(find.textContaining('Modal kerja'), findsOneWidget);
   });
 }
